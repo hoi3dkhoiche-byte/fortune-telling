@@ -207,13 +207,13 @@ function createMockAdapter() {
 
       const response = {
         schemaVersion: INTERPRETATION_SCHEMA_VERSION,
-        summary: `[Chế độ đối chứng kỹ thuật · Không dùng LLM] Tóm tắt dữ kiện cấu trúc từ @tuvi/core (profile '${profile.id}', trạng thái '${profile.status}'): ${mingLabel}, Thân cư ${chartSummary.shenPalaceLabelVi}, ${chartSummary.wuxingJuLabelVi}.`,
         reasoningSteps: [
           `Trích xuất trực tiếp dữ kiện Mệnh/Thân (${mingLabel}, Thân cư ${chartSummary.shenPalaceLabelVi}).`,
           `Trích xuất Ngũ Hành Cục (${chartSummary.wuxingJuLabelVi}) và 4 biến hóa Tứ Hóa bản mệnh.`,
           `Đối chiếu quan hệ đối cung & tam hợp của cung trọng tâm (${targetPalace?.nameVi || 'Mệnh'}).`,
           `Ghép ${retrievedQuotes.length} câu trích dẫn nguyên văn từ kho 1.848 câu bài giảng theo từ khóa sao/cung.`,
         ],
+        summary: `[Chế độ đối chứng kỹ thuật · Không dùng LLM] Tóm tắt dữ kiện cấu trúc từ @tuvi/core (profile '${profile.id}', trạng thái '${profile.status}'): ${mingLabel}, Thân cư ${chartSummary.shenPalaceLabelVi}, ${chartSummary.wuxingJuLabelVi}.`,
         claims,
         actionGuidance: [
           'Chế độ Mock chỉ xuất bản kê dữ kiện cấu trúc và trích dẫn khớp từ khóa để kiểm thử kỹ thuật; muốn sinh văn bản phân tích tự động cần kết nối LLM cục bộ (localhost).',

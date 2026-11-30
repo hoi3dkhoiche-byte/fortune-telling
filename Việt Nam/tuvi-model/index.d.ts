@@ -317,8 +317,9 @@ export function interpretNatal(
     strippedFields: string[];
   };
 }>;
+export function pickRelevantQuotes(quotes: CorpusQuote[], entityKeywords: string[], limit?: number): string[];
 export function buildChainOfThought(context: AnonymizedContext): string[];
-export function synthesizeGroundedInterpretation(context: AnonymizedContext): InterpretationResponse;
+export function synthesizeGroundedInterpretation(context: AnonymizedContext, seedIndex?: number): InterpretationResponse;
 export function formatAssistantWithCoT(interpretation: InterpretationResponse): string;
 export function buildTrainingBundle(
   natalResult: any,
@@ -328,6 +329,7 @@ export function buildTrainingBundle(
     focusPalace?: string;
     variantIndex?: number;
     maxPromptTokens?: number;
+    recomputeFromNatal?: boolean;
   },
 ): {
   sft: { messages: Array<{ role: string; content: string }>; metadata: Record<string, unknown> };
@@ -349,17 +351,27 @@ export function buildTrainingBundle(
 export function sampleStratifiedCharts(options?: {
   count?: number;
   profileId?: string;
+  valRatio?: number;
 }): {
-  items: Array<{ birth: unknown; natalResult: any; topic: { focusPalace?: string; question?: string } }>;
+  items: Array<{ split: 'train' | 'val'; birth: unknown; natalResult: any; topic: { focusPalace?: string; question?: string } }>;
   coverage: {
     totalCharts: number;
+    trainCharts: number;
+    valCharts: number;
+    excludedEvalHashesCount: number;
     majorStarsCovered: number;
     stemsCovered: number;
     wuxingJuCovered: number;
     emptyMingCharts: number;
+    mingBranchDistribution: Record<string, number>;
+    yinYangGenderDistribution: Record<string, number>;
   };
 };
-export function verifyDatasetRecord(record: unknown): ValidationReport | {
+export function verifyDatasetRecord(
+  record: unknown,
+  options?: { corpus?: ReturnType<typeof loadCorpus> },
+): (ValidationReport & { verifiedAgainstEngine: boolean }) | {
   valid: false;
+  verifiedAgainstEngine: boolean;
   errors: Array<{ code: string; path: string; message: string }>;
 };

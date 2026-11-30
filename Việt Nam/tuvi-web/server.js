@@ -292,7 +292,7 @@ const server = http.createServer(async (req, res) => {
       const probe = await modelLayer.probeModelEndpoint({ timeoutMs: 1200 });
       sendJson(res, 200, {
         status: 'ok',
-        defaultMode: process.env.TUVI_MODEL_MODE || (probe.reachable ? 'local' : 'mock'),
+        defaultMode: process.env.TUVI_MODEL_MODE || (probe.reachable && probe.modelLoaded ? 'local' : 'mock'),
         configuredModel: probe.configuredModel,
         baseUrl: probe.baseUrl,
         localReachable: probe.reachable,

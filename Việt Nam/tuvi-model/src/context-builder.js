@@ -475,7 +475,7 @@ function buildPrompts(context, options = {}) {
     '2. Mỗi phần tử trong `claims` BẮT BUỘC phải có cả `factIds` VÀ mảng `assertions` có cấu trúc `{ subjectId, predicate, objectId?, value? }` khớp chính xác từng dữ kiện đã dùng trong `facts`. Không gắn thừa `factId` ngoài `assertions`.',
     '3. Chỉ trích dẫn `quoteIds` có thật trong `retrievedQuotes` (nếu `retrievedQuotes` rỗng thì để `quoteIds: []`). Không bịa trích dẫn, không phán đoán định mệnh tuyệt đối về tuổi thọ hay giàu sang chắc chắn.',
     '4. Tuân thủ triết lý Thiên Kỷ: Tam Tài (Thiên 1/3 + Địa 1/3 + Nhân 1/3 = 1), Dĩ quả quyết hành, tuyệt đối KHÔNG khuyên cúng sao giải hạn, mua bùa chú hay mê tín.',
-    '5. Trả về DUY NHẤT một JSON object hợp lệ theo schema `tuvi.interpretation.v0`: { schemaVersion, summary, reasoningSteps, claims: [{ id, category, statement, assertions, factIds, quoteIds, confidence }], actionGuidance, disclaimer }.',
+    '5. Trả về DUY NHẤT một JSON object hợp lệ theo schema `tuvi.interpretation.v0` (đặt `reasoningSteps` lên đầu để suy luận từng bước trước khi kết luận): { schemaVersion, reasoningSteps, summary, claims: [{ id, category, statement, assertions, factIds, quoteIds, confidence }], actionGuidance, disclaimer }.',
   ].join('\n');
 
   const compactPalaces = context.palaces.map(p => ({

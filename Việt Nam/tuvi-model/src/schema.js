@@ -197,15 +197,15 @@ function buildResponseJsonSchema(context, retrievedQuotes = undefined) {
     schema: {
       type: 'object',
       additionalProperties: false,
-      required: ['schemaVersion', 'summary', 'reasoningSteps', 'claims', 'actionGuidance', 'disclaimer'],
+      required: ['schemaVersion', 'reasoningSteps', 'summary', 'claims', 'actionGuidance', 'disclaimer'],
       properties: {
         schemaVersion: { type: 'string', enum: [INTERPRETATION_SCHEMA_VERSION] },
-        summary: { type: 'string' },
         reasoningSteps: {
           type: 'array',
           minItems: 1,
           items: { type: 'string' },
         },
+        summary: { type: 'string' },
         claims: {
           type: 'array',
           minItems: 1,

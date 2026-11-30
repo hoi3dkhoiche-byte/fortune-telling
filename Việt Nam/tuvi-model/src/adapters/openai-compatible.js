@@ -68,7 +68,7 @@ function extractJsonResponse(rawText) {
  */
 async function probeModelEndpoint(options = {}) {
   const baseUrl = (options.baseUrl || process.env.TUVI_LLM_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
-  const configuredModel = options.model || process.env.TUVI_LLM_MODEL || 'qwen2.5:14b-instruct';
+  const configuredModel = options.model || process.env.TUVI_LLM_MODEL || 'qwen2.5:3b-instruct';
   const apiKey = options.apiKey ?? process.env.TUVI_LLM_API_KEY ?? '';
   const allowRemote = options.allowRemote ?? (process.env.TUVI_LLM_ALLOW_REMOTE === '1');
   const timeoutMs = options.timeoutMs ?? 1500;
@@ -109,12 +109,15 @@ async function probeModelEndpoint(options = {}) {
     const availableModels = Array.isArray(body?.data)
       ? body.data.map(item => item?.id).filter(id => typeof id === 'string')
       : [];
+    const modelLoaded = availableModels.some(
+      id => id === configuredModel || id === `${configuredModel}:latest` || `${id}:latest` === configuredModel,
+    );
     return {
       reachable: true,
       loopback,
       baseUrl,
       configuredModel,
-      modelLoaded: availableModels.length === 0 || availableModels.includes(configuredModel),
+      modelLoaded,
       availableModels,
     };
   } catch {
@@ -152,11 +155,13 @@ async function probeModelEndpoint(options = {}) {
  */
 function createOpenAICompatibleAdapter(options = {}) {
   const baseUrl = (options.baseUrl || process.env.TUVI_LLM_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
-  const model = options.model || process.env.TUVI_LLM_MODEL || 'qwen2.5:14b-instruct';
+  const model = options.model || process.env.TUVI_LLM_MODEL || 'qwen2.5:3b-instruct';
   const apiKey = options.apiKey ?? process.env.TUVI_LLM_API_KEY ?? '';
   const allowRemote = options.allowRemote ?? (process.env.TUVI_LLM_ALLOW_REMOTE === '1');
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? (Number(process.env.TUVI_LLM_TIMEOUT_MS) || 180_000);
   const temperature = options.temperature ?? 0.2;
+  // Note: Ollama's /v1/chat/completions ignores options.num_ctx (set PARAMETER num_ctx in Modelfile or OLLAMA_CONTEXT_LENGTH=8192);
+  // kept only for runtimes that forward extra body fields.
   const numCtx = options.numCtx ?? (Number(process.env.TUVI_LLM_NUM_CTX) || 8192);
   const structuredOutputs = options.structuredOutputs ?? (process.env.TUVI_LLM_STRUCTURED === '1');
   const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -169,6 +174,8 @@ function createOpenAICompatibleAdapter(options = {}) {
       { baseUrl },
     );
   }
+
+  let jsonSchemaUnsupported = false;
 
   return {
     id: `${loopback ? 'local' : 'remote'}:${model}`,
@@ -229,12 +236,13 @@ function createOpenAICompatibleAdapter(options = {}) {
         });
 
         try {
-          const primaryFormat = structuredOutputs && context
+          const primaryFormat = structuredOutputs && !jsonSchemaUnsupported && context
             ? { type: 'json_schema', json_schema: buildResponseJsonSchema(context, context.retrievedQuotes) }
             : { type: 'json_object' };
           res = await sendChatRequest(primaryFormat);
           // Graceful fallback if the local server only supports json_object and rejects json_schema with HTTP 400
           if (!res.ok && res.status === 400 && primaryFormat.type === 'json_schema') {
+            jsonSchemaUnsupported = true;
             res = await sendChatRequest({ type: 'json_object' });
           }
         } catch (netErr) {

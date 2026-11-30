@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadCorpus } = require('../src/rag');
 const { verifyDatasetRecord } = require('../src/training');
 
 function parseArgs(argv) {
@@ -16,12 +17,14 @@ function parseArgs(argv) {
 }
 
 function verifyJsonlFile(inputPath, outputPath) {
+  const corpus = loadCorpus();
   const raw = fs.readFileSync(path.resolve(inputPath), 'utf8');
   const lines = raw.split(/\r?\n/).filter(line => line.trim().length > 0);
   const accepted = [];
   /** @type {Record<string, number>} */
   const errorCounts = {};
   let rejectedCount = 0;
+  let engineVerifiedCount = 0;
 
   for (const line of lines) {
     let record;
@@ -32,7 +35,8 @@ function verifyJsonlFile(inputPath, outputPath) {
       errorCounts.INVALID_JSON_LINE = (errorCounts.INVALID_JSON_LINE ?? 0) + 1;
       continue;
     }
-    const report = verifyDatasetRecord(record);
+    const report = verifyDatasetRecord(record, { corpus });
+    if (report.verifiedAgainstEngine) engineVerifiedCount++;
     if (report.valid) {
       accepted.push(JSON.stringify(record));
     } else {
@@ -53,6 +57,7 @@ function verifyJsonlFile(inputPath, outputPath) {
     totalLines: lines.length,
     acceptedCount: accepted.length,
     rejectedCount,
+    engineVerifiedCount,
     acceptRate: lines.length ? Number((accepted.length / lines.length).toFixed(4)) : 0,
     errorCounts,
   };

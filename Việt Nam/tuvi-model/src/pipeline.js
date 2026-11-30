@@ -31,7 +31,7 @@ const { createMockAdapter } = require('./adapters/mock');
 async function interpretNatal(natalResult, options = {}) {
   const adapter = options.adapter || createMockAdapter();
   const corpus = options.corpus || loadCorpus();
-  const topKQuotes = options.topKQuotes ?? 4;
+  const topKQuotes = options.topKQuotes ?? 5;
   const maxRetries = Math.max(0, Math.min(5, options.maxRetries ?? 2));
   const extraSensitive = options.extraSensitiveValues || [];
 
