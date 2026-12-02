@@ -51,6 +51,29 @@ const TOPIC_PROMPTS = Object.freeze([
 ]);
 
 /**
+ * Computes a dependency-independent structural SHA-256 digest of `(natal, profile rules)`
+ * so upgrading `package-lock.json` never invalidates previously verified datasets while
+ * any tampering of stars, palaces, stems, branches, Tứ Hóa, or profile rules is caught immediately.
+ *
+ * @param {any} natal
+ * @param {any} profile
+ * @returns {string}
+ */
+function computeStructuralChartHash(natal, profile) {
+  return core.canonicalHash({
+    schemaVersion: 'tuvi.structural.v1',
+    profile: {
+      id: profile?.id ?? '',
+      brightnessSchool: profile?.brightnessSchool ?? '',
+      leapMonth: profile?.leapMonth ?? '',
+      lateZi: profile?.lateZi ?? '',
+      solarTime: profile?.solarTime ?? '',
+    },
+    natal,
+  });
+}
+
+/**
  * Converts a `@tuvi/core` fact record into a structured assertion object.
  * @param {any} fact
  */
@@ -64,31 +87,51 @@ function toAssertion(fact) {
 }
 
 /**
- * Selects up to `limit` retrieved quotes ONLY when they genuinely match the claim's
- * specific astrological entities (stars, transformations, or palace concepts).
- * NEVER falls back to `quotes[0]` when nothing matches (`quoteIds: []` instead of noisy citations).
+ * Checks whether folded haystack contains folded phrase on clean word boundaries.
+ * @param {string} foldedHaystack
+ * @param {string} foldedTerm
+ */
+function hasFoldedPhrase(foldedHaystack, foldedTerm) {
+  const escaped = foldedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`).test(foldedHaystack);
+}
+
+/**
+ * Selects up to `limit` retrieved quotes ONLY when they explicitly contain the claim's
+ * specific astrological entity (single phrase like `'thất sát'` OR co-occurring tuple like
+ * `['vũ khúc', 'hóa kỵ']` where every part must appear in the quote).
+ * NEVER falls back to generic words (`'cung Mệnh'`, `'đại hạn'`) or `quotes[0]`.
  *
  * @param {any[]} quotes
- * @param {string[]} entityKeywords
+ * @param {Array<string | string[]>} entitySpecs
  * @param {number} [limit]
  * @returns {string[]}
  */
-function pickRelevantQuotes(quotes, entityKeywords, limit = 2) {
-  if (!Array.isArray(quotes) || quotes.length === 0) return [];
-  const foldedKeys = entityKeywords
-    .filter(k => typeof k === 'string' && k.trim().length >= 3)
-    .map(k => foldVietnamese(k).trim())
-    .filter(Boolean);
-  if (foldedKeys.length === 0) return [];
+function pickRelevantQuotes(quotes, entitySpecs, limit = 2) {
+  if (!Array.isArray(quotes) || quotes.length === 0 || !Array.isArray(entitySpecs)) return [];
+
+  /** @type {string[][]} */
+  const normalizedSpecs = [];
+  for (const spec of entitySpecs) {
+    const parts = (Array.isArray(spec) ? spec : [spec])
+      .filter(k => typeof k === 'string' && k.trim().length >= 3)
+      .map(k => foldVietnamese(k).trim())
+      .filter(Boolean);
+    if (parts.length > 0) normalizedSpecs.push(parts);
+  }
+  if (normalizedSpecs.length === 0) return [];
 
   const scored = [];
   for (const q of quotes) {
     const tagZone = foldVietnamese(`${q.tags || ''} ${q.section || ''}`);
-    const bodyZone = foldVietnamese(q.text || '');
+    const fullZone = foldVietnamese(`${q.tags || ''} ${q.section || ''} ${q.text || ''}`);
     let relScore = 0;
-    for (const key of foldedKeys) {
-      if (tagZone.includes(key)) relScore += 3;
-      else if (bodyZone.includes(key)) relScore += 1.5;
+    for (const parts of normalizedSpecs) {
+      if (parts.every(part => hasFoldedPhrase(tagZone, part))) {
+        relScore += 3 * parts.length;
+      } else if (parts.every(part => hasFoldedPhrase(fullZone, part))) {
+        relScore += 1.5 * parts.length;
+      }
     }
     if (relScore > 0) {
       scored.push({ id: q.id, relScore });
@@ -96,22 +139,6 @@ function pickRelevantQuotes(quotes, entityKeywords, limit = 2) {
   }
   scored.sort((a, b) => b.relScore - a.relScore);
   return scored.slice(0, limit).map(item => item.id);
-}
-
-/**
- * Extracts a short, verbatim-grounded doctrinal snippet from a matched lecture quote
- * without inventing synthetic star personality descriptions in JS code.
- *
- * @param {any[]} quotes
- * @param {string[]} quoteIds
- * @returns {string}
- */
-function summarizeMatchedQuoteHint(quotes, quoteIds) {
-  if (!quoteIds.length || !Array.isArray(quotes)) return '';
-  const first = quotes.find(q => q.id === quoteIds[0]);
-  if (!first?.section && !first?.tags) return '';
-  const cleanSection = String(first.section || '').replace(/^[0-9.\s-]+/, '').trim();
-  return cleanSection ? ` (đối chiếu chủ đề bài giảng: ${cleanSection})` : '';
 }
 
 /**
@@ -154,9 +181,9 @@ function buildChainOfThought(context) {
 
 /**
  * Generates a compact, schema-compliant structural bootstrap interpretation (`tuvi.interpretation.v0`)
- * grounded strictly in `context.promptFacts` and genuinely relevant `retrievedQuotes`.
- * Note: For rich natural-language diversity, use `distill_prompts.jsonl` + Teacher LLM + `verify:dataset`;
- * this synthesizer provides a zero-hallucination structural baseline & DPO anchor.
+ * grounded strictly in `context.promptFacts` and entity-verified `retrievedQuotes`.
+ * Note: Rule-synthesized `bootstrap-structural` samples are solely for format/schema warm-up and
+ * DPO grounding; run `distill:dataset` with a Teacher LLM for rich natural-language SFT training.
  *
  * @param {any} context AnonymizedContext
  * @param {number} [seedIndex]
@@ -177,8 +204,9 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const claims = [];
   let seq = 1;
   const nextId = () => `CLAIM.${seq++}`;
+  const tpl = seedIndex % 3;
 
-  // Claim 1: Mệnh & Thân
+  // Claim 1: Mệnh & Thân — quoteIds matched strictly on Mệnh stars or 'vô chính diệu'
   if (mingPalace && mingFact) {
     if (chartSummary.mingIsEmpty) {
       const emptyFacts = findFacts(
@@ -192,10 +220,15 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       const shenClause = shenFact && chartSummary.shenPalaceLabelVi
         ? `; Thân cư ${chartSummary.shenPalaceLabelVi}`
         : '';
+      const stmtVariants = [
+        `Theo tử vi đẩu số, cung Mệnh an tại ${chartSummary.mingBranchLabelVi} thuộc thế Mệnh vô chính diệu${borrowClause}${shenClause}.`,
+        `Trên lá số tử vi, cung Mệnh lập tại ${chartSummary.mingBranchLabelVi} là Mệnh vô chính diệu${borrowClause}${shenClause}.`,
+        `Cung Mệnh tại ${chartSummary.mingBranchLabelVi} ở trạng thái Mệnh vô chính diệu${borrowClause}${shenClause}.`,
+      ];
       claims.push({
         id: nextId(),
         category: 'menh-than',
-        statement: `Theo tử vi đẩu số, cung Mệnh an tại ${chartSummary.mingBranchLabelVi} thuộc thế Mệnh vô chính diệu${borrowClause}${shenClause}.`,
+        statement: stmtVariants[tpl],
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
         quoteIds: qIds,
@@ -216,10 +249,15 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       const shenClause = shenFact && chartSummary.shenPalaceLabelVi
         ? `, Thân cư ${chartSummary.shenPalaceLabelVi}`
         : '';
+      const stmtVariants = [
+        `Cung Mệnh tại ${chartSummary.mingBranchLabelVi} có ${starDetails} tọa thủ Mệnh${shenClause}.`,
+        `Theo tử vi đẩu số, cung Mệnh an tại ${chartSummary.mingBranchLabelVi} với ${starDetails} tọa thủ Mệnh${shenClause}.`,
+        `Trên lá số tử vi, ${starDetails} tọa thủ Mệnh tại chi ${chartSummary.mingBranchLabelVi}${shenClause}.`,
+      ];
       claims.push({
         id: nextId(),
         category: 'menh-than',
-        statement: `Cung Mệnh tại ${chartSummary.mingBranchLabelVi} có ${starDetails} tọa thủ Mệnh${shenClause}.`,
+        statement: stmtVariants[tpl],
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
         quoteIds: qIds,
@@ -228,13 +266,14 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     }
   }
 
-  // Claim 2: Ngũ Hành Cục & Đại hạn mở đầu
+  // Claim 2: Ngũ Hành Cục & Đại hạn mở đầu — quoteIds matched strictly on specific Cục label (never generic 'đại hạn')
   const firstDecadal = findFacts(f => f.predicate === 'HAS_DECADAL_AGE_RANGE' && Array.isArray(f.value))
     .sort((a, b) => a.value[0] - b.value[0])[0];
   if (juFact && chartSummary.wuxingJuLabelVi) {
     const selected = [juFact, ...(firstDecadal ? [firstDecadal] : [])];
+    const decPalaceName = firstDecadal ? (palaceById.get(firstDecadal.subjectId)?.nameVi || firstDecadal.subjectId) : '';
     const decText = firstDecadal
-      ? `, khởi đại hạn đầu ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi tại cung ${palaceById.get(firstDecadal.subjectId)?.nameVi || firstDecadal.subjectId}`
+      ? `, đại hạn đầu ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi khởi tại cung ${decPalaceName}`
       : '';
     claims.push({
       id: nextId(),
@@ -242,12 +281,13 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       statement: `Ngũ hành cục là ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})${decText}.`,
       assertions: selected.map(toAssertion),
       factIds: selected.map(f => f.id),
-      quoteIds: pickRelevantQuotes(retrievedQuotes, [chartSummary.wuxingJuLabelVi, 'đại hạn'], 1),
+      quoteIds: pickRelevantQuotes(retrievedQuotes, [chartSummary.wuxingJuLabelVi], 1),
       confidence: 'high',
     });
   }
 
-  // Claim 3: Tứ Hóa bản mệnh
+  // Claim 3: Tứ Hóa bản mệnh — quoteIds require co-occurrence of [starNameVi, transformation]
+  // (plus 'lộc phùng kỵ' / 'khoa phùng kỵ' ONLY when genuinely co-located on this chart!)
   if (chartSummary.siHua.length > 0) {
     const siHuaFacts = chartSummary.siHua
       .map(item => usableFacts.find(f => f.id === item.factId))
@@ -256,20 +296,37 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       const siHuaClauses = chartSummary.siHua
         .map(item => `${item.starNameVi} ${item.transformation} tại cung ${item.palaceNameVi}`)
         .join(', ');
-      const siHuaQueries = chartSummary.siHua.map(s => `${s.starNameVi} ${s.transformation}`);
+      /** @type {Array<string | string[]>} */
+      const siHuaSpecs = chartSummary.siHua.map(s => [s.starNameVi, s.transformation]);
+      const byPalace = new Map();
+      for (const sh of chartSummary.siHua) {
+        if (!byPalace.has(sh.palaceId)) byPalace.set(sh.palaceId, new Set());
+        byPalace.get(sh.palaceId).add(sh.transformation);
+      }
+      let extraPattern = '';
+      for (const set of byPalace.values()) {
+        if (set.has('Hóa Lộc') && set.has('Hóa Kỵ')) {
+          siHuaSpecs.push('lộc phùng kỵ');
+          extraPattern = ' (xuất hiện thế Lộc phùng Kỵ đồng cung)';
+        }
+        if (set.has('Hóa Khoa') && set.has('Hóa Kỵ')) {
+          siHuaSpecs.push('khoa phùng kỵ');
+          extraPattern = ' (xuất hiện thế Khoa phùng Kỵ đồng cung)';
+        }
+      }
       claims.push({
         id: nextId(),
         category: 'tu-hoa',
-        statement: `Tứ Hóa bản mệnh gồm ${siHuaClauses}.`,
+        statement: `Tứ Hóa bản mệnh gồm ${siHuaClauses}${extraPattern}.`,
         assertions: siHuaFacts.map(toAssertion),
         factIds: siHuaFacts.map(f => f.id),
-        quoteIds: pickRelevantQuotes(retrievedQuotes, ['lộc phùng kỵ', 'khoa phùng kỵ', ...siHuaQueries], 2),
+        quoteIds: pickRelevantQuotes(retrievedQuotes, siHuaSpecs, 2),
         confidence: 'high',
       });
     }
   }
 
-  // Claim 4: Cung trọng tâm & Tam phương tứ chính (included when focusPalaceId is set or on alternating global samples)
+  // Claim 4: Cung trọng tâm & Đối cung — quoteIds matched strictly on specific major stars or non-Mệnh palace + star
   const centerId = focusPalaceId || chartSummary.mingPalaceId || 'PALACE.MING';
   const centerPalace = palaceById.get(centerId) || mingPalace;
   if (centerPalace && (focusPalaceId || seedIndex % 2 === 0)) {
@@ -280,20 +337,26 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     const selected = [...centerMajorFacts, ...(oppFact ? [oppFact] : [])];
     if (selected.length > 0 && oppFact) {
       const oppName = palaceById.get(oppFact.objectId)?.nameVi || oppFact.objectId;
+      const centerStarNames = (centerPalace.majorStars || []).map(s => s.nameVi);
       const starIntro = centerMajorFacts.length > 0
-        ? `có ${centerPalace.majorStars.map(s => s.nameVi).join(', ')} tọa thủ, `
+        ? `có ${centerStarNames.join(', ')} tọa thủ, `
         : '';
-      const centerKeys = [
-        `cung ${centerPalace.nameVi}`,
-        ...(centerPalace.majorStars || []).map(s => s.nameVi),
-      ];
+      /** @type {Array<string | string[]>} */
+      const centerSpecs = [];
+      if (centerMajorFacts.length > 0) {
+        for (const st of centerStarNames) {
+          centerSpecs.push(centerPalace.id !== 'PALACE.MING' ? [centerPalace.nameVi, st] : st);
+        }
+      } else if (centerPalace.id !== 'PALACE.MING') {
+        centerSpecs.push([centerPalace.nameVi, oppName]);
+      }
       claims.push({
         id: nextId(),
         category: 'tam-phuong',
         statement: `Cung ${centerPalace.nameVi} ${starIntro}xung chiếu trực tiếp với đối cung ${oppName}.`,
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
-        quoteIds: pickRelevantQuotes(retrievedQuotes, centerKeys, 1),
+        quoteIds: pickRelevantQuotes(retrievedQuotes, centerSpecs, 1),
         confidence: 'high',
       });
     }
@@ -318,6 +381,9 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const disclaimers = [
     `Tham khảo học thuật từ dữ kiện @tuvi/core (profile '${profile.id}', trạng thái '${profile.status}', bảng sáng '${profile.brightnessSchool}').`,
     `Bản đối chiếu cấu trúc theo profile '${profile.id}' (${profile.status}, bảng sáng '${profile.brightnessSchool}'); không thay thế quyết định chuyên môn thực tế.`,
+    `Dữ kiện tính tất định bởi @tuvi/core trên cấu hình '${profile.id}' (${profile.status}, '${profile.brightnessSchool}'); dùng cho mục đích nghiên cứu học thuật.`,
+    `Lưu ý: cấu hình '${profile.id}' đang ở mức '${profile.status}' (bảng sáng '${profile.brightnessSchool}'); mọi nhận định chỉ phản ánh dữ kiện cấu trúc lá số.`,
+    `Trích xuất từ lõi @tuvi/core ('${profile.id}' · '${profile.brightnessSchool}'); kết quả phục vụ tham chiếu, không mang tính phán quyết định mệnh.`,
   ];
 
   return {
@@ -332,22 +398,25 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
 
 /**
  * Formats an assistant turn as compact, readable pure JSON matching `response_format: json_schema`
- * 1-to-1 (typically ~1,900–2,500 chars ≈ 700–920 tokens, zero `<think>` vs `json_schema` mismatch).
+ * 1-to-1 (measured ~2,700–3,500 chars ≈ 1,000–1,300 tokens, median ~3,350 chars ≈ 1,240 tokens;
+ * defensive against partial objects so malformed Teacher outputs never throw TypeError).
  *
  * @param {any} interpretation
  * @returns {string}
  */
 function formatAssistantWithCoT(interpretation) {
+  const safe = interpretation && typeof interpretation === 'object' ? interpretation : {};
+  const claims = Array.isArray(safe.claims) ? safe.claims : [];
   return [
     '{',
-    `  "schemaVersion": ${JSON.stringify(interpretation.schemaVersion)},`,
-    `  "reasoningSteps": ${JSON.stringify(interpretation.reasoningSteps)},`,
-    `  "summary": ${JSON.stringify(interpretation.summary)},`,
+    `  "schemaVersion": ${JSON.stringify(safe.schemaVersion ?? INTERPRETATION_SCHEMA_VERSION)},`,
+    `  "reasoningSteps": ${JSON.stringify(Array.isArray(safe.reasoningSteps) ? safe.reasoningSteps : [])},`,
+    `  "summary": ${JSON.stringify(safe.summary ?? '')},`,
     '  "claims": [',
-    interpretation.claims.map(c => `    ${JSON.stringify(c)}`).join(',\n'),
+    claims.map(c => `    ${JSON.stringify(c)}`).join(',\n'),
     '  ],',
-    `  "actionGuidance": ${JSON.stringify(interpretation.actionGuidance)},`,
-    `  "disclaimer": ${JSON.stringify(interpretation.disclaimer)}`,
+    `  "actionGuidance": ${JSON.stringify(Array.isArray(safe.actionGuidance) ? safe.actionGuidance : [])},`,
+    `  "disclaimer": ${JSON.stringify(safe.disclaimer ?? '')}`,
     '}',
   ].join('\n');
 }
@@ -363,7 +432,7 @@ function formatAssistantWithCoT(interpretation) {
  */
 function buildRejectedVariant(validInterpretation, context, modeIndex) {
   const rejected = structuredClone(validInterpretation);
-  const variant = modeIndex % 5;
+  const variant = ((modeIndex % 5) + 5) % 5;
 
   if (variant === 0) {
     // Mode 0: Pick a major star guaranteed NOT to be in Mệnh, NOT borrowed by Mệnh, and NOT in Thân!
@@ -450,7 +519,9 @@ function buildTrainingBundle(natalResult, options = {}) {
   };
 
   // Fast PII check on context + systemPrompt (avoids double buildPrompts serialization)
-  assertNoBirthPii(`${systemPrompt}\n${JSON.stringify(baseContext)}`, natalResult, [], { scanFreeTextPatterns: false });
+  const piiPromptCheck = assertNoBirthPii(`${systemPrompt}\n${JSON.stringify(baseContext)}`, natalResult, [], {
+    scanFreeTextPatterns: false,
+  });
 
   const chosenInterpretation = synthesizeGroundedInterpretation(budgetedContext, options.variantIndex ?? 0);
   const chosenValidation = validateInterpretation(chosenInterpretation, natalResult, includedQuotes);
@@ -458,7 +529,7 @@ function buildTrainingBundle(natalResult, options = {}) {
     throw new Error(`Chosen training sample failed validation: ${JSON.stringify(chosenValidation.errors)}`);
   }
   const chosenAssistant = formatAssistantWithCoT(chosenInterpretation);
-  assertNoBirthPii(chosenAssistant, natalResult, [], { scanFreeTextPatterns: false });
+  const piiAssistantCheck = assertNoBirthPii(chosenAssistant, natalResult, [], { scanFreeTextPatterns: false });
 
   const { rejected, rejectionCode } = buildRejectedVariant(
     chosenInterpretation,
@@ -480,13 +551,14 @@ function buildTrainingBundle(natalResult, options = {}) {
     hourBranch: natalResult.natal.birthInfo.hour,
     gender: natalResult.natal.birthInfo.gender,
   };
+  const structuralHash = computeStructuralChartHash(natalResult.natal, natalResult.profile);
 
   const metadata = {
     labelSource: 'bootstrap-structural',
     chartSpec: {
       chart: chartReady,
       profileId: budgetedContext.profile.id,
-      hash: natalResult.hash,
+      structuralHash,
     },
     profileId: budgetedContext.profile.id,
     wuxingJu: budgetedContext.chartSummary.wuxingJu,
@@ -500,6 +572,7 @@ function buildTrainingBundle(natalResult, options = {}) {
     promptTokensEstimate,
     assistantChars: chosenAssistant.length,
     assistantTokensEstimate: estimatePromptTokens(chosenAssistant),
+    claimCount: chosenInterpretation.claims.length,
     citedQuoteCount,
     quoteIds: includedQuotes.map(q => q.id),
   };
@@ -530,15 +603,22 @@ function buildTrainingBundle(natalResult, options = {}) {
       responseJsonSchema,
       metadata,
     },
+    diagnostics: {
+      chosenValid: chosenValidation.valid,
+      rejectedValid: rejectedValidation.valid,
+      piiClean: Boolean(piiPromptCheck.passed && piiAssistantCheck.passed),
+      claimCount: chosenInterpretation.claims.length,
+    },
   };
 }
 
 /**
- * Computes the set of excluded chart hashes and raw date strings from `BENCHMARK_CASES`
- * across all shipped profiles so zero eval charts can leak into train or validation sets.
+ * Computes the set of excluded structural & provenance chart hashes and raw date strings
+ * from `BENCHMARK_CASES` across all shipped profiles so zero eval charts can leak into train/val.
  */
 function buildExcludedEvalSet() {
   const excludedHashes = new Set();
+  const excludedStructuralHashes = new Set();
   const excludedDates = new Set();
   for (const item of BENCHMARK_CASES) {
     excludedDates.add(item.birth.date);
@@ -547,26 +627,25 @@ function buildExcludedEvalSet() {
         const p = core.getProfile(pid);
         const norm = core.normalizeBirth(item.birth, p, { boundaryMinutes: 0 });
         if (norm.status === 'ok') {
-          excludedHashes.add(core.computeNatal(norm.chart, p).hash);
+          const comp = core.computeNatal(norm.chart, p);
+          excludedHashes.add(comp.hash);
+          excludedStructuralHashes.add(computeStructuralChartHash(comp.natal, comp.profile));
         }
       } catch {
         // Ignore profile-specific unsupported cases
       }
     }
   }
-  return { excludedHashes, excludedDates };
+  return { excludedHashes, excludedStructuralHashes, excludedDates };
 }
 
 /**
  * Deterministically samples a balanced 48-strata chart dataset:
  *   12 Mệnh branches (`Tý` .. `Hợi`) × 4 Yin/Yang × Gender combinations
  *   (`Dương Nam`, `Âm Nam`, `Dương Nữ`, `Âm Nữ`),
- * while strictly excluding every `BENCHMARK_CASES` chart & date, covering all 14 major stars,
- * all 10 Heavenly Stems (Tứ Hóa tables), all 5 Cục, empty-Ming charts, leap months, late-Zi,
- * and Vietnamese/Chinese divergent calendar dates.
- *
- * Uses exact Ziwei Doushu branch arithmetic `hourBranch = (1 + lunarMonth - targetMingBranch) mod 12`
- * so every target stratum is hit in O(1) without modular skew or rejection-sampling waste!
+ * and performs a **per-stratum balanced Train / Validation split** (decoupled from generation
+ * cycle via structural-hash sorting within each stratum) so BOTH `train` and `val` have
+ * uniform Mệnh branches and uniform `Dương Nam / Âm Nam / Dương Nữ / Âm Nữ`!
  *
  * @param {{ count?: number, profileId?: string, valRatio?: number }} [options]
  */
@@ -575,10 +654,8 @@ function sampleStratifiedCharts(options = {}) {
   const profileId = options.profileId || 'thienky-candidate';
   const valRatio = options.valRatio !== undefined ? Math.max(0, Math.min(0.4, Number(options.valRatio))) : 0.1;
   const profile = core.getProfile(profileId);
-  const { excludedHashes, excludedDates } = buildExcludedEvalSet();
+  const { excludedHashes, excludedStructuralHashes, excludedDates } = buildExcludedEvalSet();
 
-  /** @type {Array<{ split: 'train' | 'val', birth: import('../../tuvi-core').BirthInput, natalResult: any, topic: { focusPalace?: string, question?: string } }>} */
-  const items = [];
   const seenHashes = new Set();
   const coveredMajorStars = new Set();
   const coveredStems = new Set();
@@ -587,6 +664,10 @@ function sampleStratifiedCharts(options = {}) {
   const mingBranchDistribution = Object.fromEntries(BRANCH_LABELS_VI.map(b => [b, 0]));
   /** @type {Record<string, number>} */
   const yinYangGenderDistribution = Object.fromEntries(YIN_YANG_GENDERS.map(g => [g, 0]));
+  /** @type {Record<string, number>} */
+  const valMingBranchDistribution = Object.fromEntries(BRANCH_LABELS_VI.map(b => [b, 0]));
+  /** @type {Record<string, number>} */
+  const valYinYangGenderDistribution = Object.fromEntries(YIN_YANG_GENDERS.map(g => [g, 0]));
   let emptyMingCount = 0;
 
   const yygVi = raw => (
@@ -600,7 +681,8 @@ function sampleStratifiedCharts(options = {}) {
     const decorated = core.decorateNatal(computed.natal);
     const ming = decorated.palaces.find(p => p.branch === decorated.mingGongBranch);
     const mingMajors = (ming?.stars || []).filter(s => s.type === 'major').map(s => s.id);
-    seenHashes.add(computed.hash);
+    const structuralHash = computeStructuralChartHash(computed.natal, computed.profile);
+    seenHashes.add(structuralHash);
     for (const id of mingMajors) coveredMajorStars.add(id);
     coveredStems.add(computed.natal.lunarInfo.yearStem);
     coveredJu.add(computed.natal.wuxingJu);
@@ -615,24 +697,25 @@ function sampleStratifiedCharts(options = {}) {
       birth,
       natalResult: {
         ...computed,
+        structuralHash,
         displayNatal: decorated,
         normalization: { input: birth, chart: norm.chart, audit: norm.audit, warnings: norm.warnings },
       },
       topic: TOPIC_PROMPTS[topicIdx % TOPIC_PROMPTS.length],
       mingBranch: decorated.mingGongBranch,
+      branchLabel,
       yygLabel,
+      structuralHash,
     };
   };
 
-  // Track counts per 48-cell stratum: `${mingBranch}:${yygLabel}`
-  /** @type {Map<string, number>} */
-  const stratumCounts = new Map();
+  /** @type {Map<string, any[]>} */
+  const stratumBuckets = new Map();
   for (let b = 0; b < 12; b++) {
-    for (const g of YIN_YANG_GENDERS) stratumCounts.set(`${b}:${g}`, 0);
+    for (const g of YIN_YANG_GENDERS) stratumBuckets.set(`${b}:${g}`, []);
   }
 
-  // 1. Non-eval special boundary seeds (Vietnamese divergent Tet, leap day 30, late Zi, lunar leap)
-  //    None of these overlap BENCHMARK_CASES!
+  // 1. Clean non-eval boundary seeds
   /** @type {import('../../tuvi-core').BirthInput[]} */
   const cleanBoundarySeeds = [
     { calendar: 'solar', date: '1976-01-31', time: '10:00', tz: 'Asia/Ho_Chi_Minh', gender: 'male', calendarConvention: 'vietnamese' },
@@ -643,28 +726,26 @@ function sampleStratifiedCharts(options = {}) {
     { calendar: 'solar', date: '1991-09-12', time: '23:30', tz: 'Asia/Ho_Chi_Minh', gender: 'female', calendarConvention: 'chinese' },
   ];
 
-  const rawPool = [];
+  let totalAdded = 0;
   cleanBoundarySeeds.forEach((seed, idx) => {
-    if (rawPool.length >= targetCount || excludedDates.has(seed.date)) return;
+    if (totalAdded >= targetCount || excludedDates.has(seed.date)) return;
     try {
       const norm = core.normalizeBirth(seed, profile, { boundaryMinutes: 0 });
       if (norm.status !== 'ok') return;
       const computed = core.computeNatal(norm.chart, profile);
-      if (excludedHashes.has(computed.hash) || seenHashes.has(computed.hash)) return;
+      const sHash = computeStructuralChartHash(computed.natal, computed.profile);
+      if (excludedHashes.has(computed.hash) || excludedStructuralHashes.has(sHash) || seenHashes.has(sHash)) return;
       const entry = recordChart(seed, norm, computed, idx);
-      const sKey = `${entry.mingBranch}:${entry.yygLabel}`;
-      stratumCounts.set(sKey, (stratumCounts.get(sKey) ?? 0) + 1);
-      rawPool.push(entry);
+      stratumBuckets.get(`${entry.mingBranch}:${entry.yygLabel}`)?.push(entry);
+      totalAdded++;
     } catch {
       // Skip invalid seed
     }
   });
 
-  // 2. Fill remaining slots by always picking the least-populated (mingBranch, yinYangGender) stratum!
-  //    Using lunar input with exact `hourBranch = (1 + lunarMonth - targetMingBranch) mod 12` hits the exact stratum in 1 step!
+  // 2. Fill remaining slots by picking the least-populated (mingBranch, yinYangGender) stratum
   let step = 0;
-  while (rawPool.length < targetCount && step < targetCount * 8) {
-    // Find stratum with minimum count (tie-broken deterministically by step rotation)
+  while (totalAdded < targetCount && step < targetCount * 8) {
     let bestBranch = 0;
     let bestYygIdx = 0;
     let minCount = Infinity;
@@ -672,7 +753,7 @@ function sampleStratifiedCharts(options = {}) {
       const cell = (step + offset) % 48;
       const b = Math.floor(cell / 4);
       const gIdx = cell % 4;
-      const c = stratumCounts.get(`${b}:${YIN_YANG_GENDERS[gIdx]}`) ?? 0;
+      const c = stratumBuckets.get(`${b}:${YIN_YANG_GENDERS[gIdx]}`)?.length ?? 0;
       if (c < minCount) {
         minCount = c;
         bestBranch = b;
@@ -682,10 +763,7 @@ function sampleStratifiedCharts(options = {}) {
 
     const wantYangYear = bestYygIdx === 0 || bestYygIdx === 2;
     const gender = bestYygIdx < 2 ? 'male' : 'female';
-
-    // Pick a lunar year (1952..2035) with the exact required parity (even year = Yang stem, odd year = Yin stem)
-    // cycling across all 5 stem pairs (0..4) so all 10 Heavenly Stems are uniformly covered!
-    const pairIdx = (Math.floor(step / 4) + step) % 42; // 42 * 2 = 84 years (1952..2035)
+    const pairIdx = (Math.floor(step / 4) + step) % 42;
     const lunarYear = 1952 + pairIdx * 2 + (wantYangYear ? 0 : 1);
     const lunarMonth = ((step * 5 + Math.floor(step / 12)) % 12) + 1;
     const lunarDay = ((step * 7 + Math.floor(step / 7)) % 28) + 1;
@@ -719,36 +797,84 @@ function sampleStratifiedCharts(options = {}) {
     if (excludedDates.has(solIso)) continue;
 
     const computed = core.computeNatal(norm.chart, profile);
-    if (excludedHashes.has(computed.hash) || seenHashes.has(computed.hash)) continue;
+    const sHash = computeStructuralChartHash(computed.natal, computed.profile);
+    if (excludedHashes.has(computed.hash) || excludedStructuralHashes.has(sHash) || seenHashes.has(sHash)) continue;
 
-    const entry = recordChart(candidateBirth, norm, computed, rawPool.length);
-    const sKey = `${entry.mingBranch}:${entry.yygLabel}`;
-    stratumCounts.set(sKey, (stratumCounts.get(sKey) ?? 0) + 1);
-    rawPool.push(entry);
+    const entry = recordChart(candidateBirth, norm, computed, totalAdded);
+    stratumBuckets.get(`${entry.mingBranch}:${entry.yygLabel}`)?.push(entry);
+    totalAdded++;
   }
 
-  // 3. Stratified Train / Validation assignment across strata so val is also balanced
-  const valTarget = valRatio > 0 ? Math.max(1, Math.round(rawPool.length * valRatio)) : 0;
-  const valStride = valTarget > 0 ? Math.max(2, Math.floor(rawPool.length / valTarget)) : 0;
-  let valAssigned = 0;
+  // 3. Per-stratum hash-sorted Train / Validation allocation (prevents periodic resonance!)
+  for (const bucket of stratumBuckets.values()) {
+    bucket.sort((a, b) => a.structuralHash.localeCompare(b.structuralHash));
+  }
 
-  rawPool.forEach((entry, idx) => {
-    const isVal = valTarget > 0 && valAssigned < valTarget && ((idx + 1) % valStride === 0);
-    if (isVal) valAssigned++;
-    items.push({
-      split: isVal ? 'val' : 'train',
+  const valTarget = valRatio > 0 ? Math.max(1, Math.round(totalAdded * valRatio)) : 0;
+  const valPool = [];
+  const trainPool = [];
+
+  if (valTarget === 0) {
+    for (const bucket of stratumBuckets.values()) trainPool.push(...bucket);
+  } else {
+    // Allocate valTarget evenly across the 4 YinYangGenders, and within each YinYangGender evenly across the 12 branches
+    // (rotating the remainder by gIdx * 3 so all 12 branches stay balanced across the 4 groups!).
+    for (let gIdx = 0; gIdx < 4; gIdx++) {
+      const yyg = YIN_YANG_GENDERS[gIdx];
+      const groupTarget = Math.floor(valTarget / 4) + (gIdx < (valTarget % 4) ? 1 : 0);
+      const basePerBranch = Math.floor(groupTarget / 12);
+      const branchRemainder = groupTarget % 12;
+
+      for (let k = 0; k < 12; k++) {
+        const b = (k + gIdx * 3) % 12;
+        const bucket = stratumBuckets.get(`${b}:${yyg}`) || [];
+        const wantVal = Math.min(bucket.length, basePerBranch + (k < branchRemainder ? 1 : 0));
+        for (let i = 0; i < bucket.length; i++) {
+          if (i < wantVal) valPool.push(bucket[i]);
+          else trainPool.push(bucket[i]);
+        }
+      }
+    }
+    // If small counts left valPool slightly below valTarget due to empty buckets, top up from trainPool
+    while (valPool.length < valTarget && trainPool.length > 0) {
+      valPool.push(trainPool.pop());
+    }
+  }
+
+  // Sort trainPool and valPool independently by structuralHash so downstream DPO mode cycling (0..4)
+  // is 100% uniform AND uncorrelated with Mệnh branch or YinYangGender in BOTH splits!
+  trainPool.sort((a, b) => a.structuralHash.localeCompare(b.structuralHash));
+  valPool.sort((a, b) => a.structuralHash.localeCompare(b.structuralHash));
+
+  for (const v of valPool) {
+    valMingBranchDistribution[v.branchLabel] = (valMingBranchDistribution[v.branchLabel] ?? 0) + 1;
+    valYinYangGenderDistribution[v.yygLabel] = (valYinYangGenderDistribution[v.yygLabel] ?? 0) + 1;
+  }
+
+  /** @type {Array<{ split: 'train' | 'val', splitIndex: number, birth: import('../../tuvi-core').BirthInput, natalResult: any, topic: { focusPalace?: string, question?: string } }>} */
+  const items = [
+    ...trainPool.map((entry, idx) => ({
+      split: /** @type {const} */ ('train'),
+      splitIndex: idx,
       birth: entry.birth,
       natalResult: entry.natalResult,
       topic: entry.topic,
-    });
-  });
+    })),
+    ...valPool.map((entry, idx) => ({
+      split: /** @type {const} */ ('val'),
+      splitIndex: idx,
+      birth: entry.birth,
+      natalResult: entry.natalResult,
+      topic: entry.topic,
+    })),
+  ];
 
   return {
     items,
     coverage: {
       totalCharts: items.length,
-      trainCharts: items.length - valAssigned,
-      valCharts: valAssigned,
+      trainCharts: trainPool.length,
+      valCharts: valPool.length,
       excludedEvalHashesCount: excludedHashes.size,
       majorStarsCovered: coveredMajorStars.size,
       stemsCovered: coveredStems.size,
@@ -756,20 +882,21 @@ function sampleStratifiedCharts(options = {}) {
       emptyMingCharts: emptyMingCount,
       mingBranchDistribution,
       yinYangGenderDistribution,
+      valMingBranchDistribution,
+      valYinYangGenderDistribution,
     },
   };
 }
 
 /**
- * Verifies an SFT JSONL record (`{ messages: [system, user, assistant], metadata? }`) produced by
- * an external Teacher LLM or dataset builder:
- * - When `record.metadata?.chartSpec` is available, recomputes the TRUE `natalResult` directly from
- *   `@tuvi/core` (`computeNatal`) so tampering/truncation in the prompt cannot fool verification!
- * - Also verifies every cited `quoteId` exists in BOTH the authoritative 1,848-quote corpus AND the
- *   prompt's `retrievedQuotes` slice, and scans the assistant output for accidental PII.
+ * Verifies an SFT JSONL record (`{ messages: [system, user, assistant], metadata? }`):
+ * - Recomputes the TRUE `natalResult` directly from `@tuvi/core` (`computeNatal`) whenever
+ *   `record.metadata?.chartSpec` is present, comparing the dependency-independent `structuralHash`
+ *   (or legacy `hash`) so lockfile updates never break valid datasets while any chart tampering fails!
+ * - When `options.requireEngine` is `true`, REJECTS any record missing `metadata.chartSpec`!
  *
  * @param {any} record
- * @param {{ corpus?: ReturnType<typeof loadCorpus> }} [options]
+ * @param {{ corpus?: ReturnType<typeof loadCorpus>, requireEngine?: boolean }} [options]
  */
 function verifyDatasetRecord(record, options = {}) {
   if (!record || !Array.isArray(record.messages) || record.messages.length < 3) {
@@ -822,11 +949,20 @@ function verifyDatasetRecord(record, options = {}) {
     try {
       const profile = core.getProfile(chartSpec.profileId);
       authoritativeNatal = core.computeNatal(chartSpec.chart, profile);
-      if (chartSpec.hash && authoritativeNatal.hash !== chartSpec.hash) {
+      const expectedStructural = computeStructuralChartHash(authoritativeNatal.natal, authoritativeNatal.profile);
+      if (chartSpec.structuralHash !== undefined) {
+        if (chartSpec.structuralHash !== expectedStructural) {
+          return {
+            valid: false,
+            verifiedAgainstEngine: true,
+            errors: [{ code: 'CHART_HASH_MISMATCH', path: '$.metadata.chartSpec.structuralHash', message: 'structuralHash tính lại từ @tuvi/core không khớp metadata.chartSpec.structuralHash.' }],
+          };
+        }
+      } else if (chartSpec.hash !== undefined && chartSpec.hash !== authoritativeNatal.hash) {
         return {
           valid: false,
           verifiedAgainstEngine: true,
-          errors: [{ code: 'CHART_HASH_MISMATCH', path: '$.metadata.chartSpec.hash', message: 'Hash của lá số tính lại từ @tuvi/core không khớp metadata.chartSpec.hash.' }],
+          errors: [{ code: 'CHART_HASH_MISMATCH', path: '$.metadata.chartSpec.hash', message: 'Hash tính lại từ @tuvi/core không khớp metadata.chartSpec.hash.' }],
         };
       }
       verifiedAgainstEngine = true;
@@ -837,6 +973,12 @@ function verifyDatasetRecord(record, options = {}) {
         errors: [{ code: 'INVALID_CHART_SPEC', path: '$.metadata.chartSpec', message: String(engineErr) }],
       };
     }
+  } else if (options.requireEngine) {
+    return {
+      valid: false,
+      verifiedAgainstEngine: false,
+      errors: [{ code: 'MISSING_CHART_SPEC', path: '$.metadata.chartSpec', message: 'Bản ghi thiếu metadata.chartSpec nên không thể đối chiếu lại với @tuvi/core (--require-engine).' }],
+    };
   }
 
   // Scan assistant output for both free-text dates/times/coords AND exact birth date of authoritativeNatal
@@ -886,6 +1028,7 @@ function verifyDatasetRecord(record, options = {}) {
 module.exports = {
   BENCHMARK_CASES,
   TOPIC_PROMPTS,
+  computeStructuralChartHash,
   pickRelevantQuotes,
   buildChainOfThought,
   synthesizeGroundedInterpretation,

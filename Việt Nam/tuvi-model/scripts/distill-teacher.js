@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const core = require('../../tuvi-core');
+const { validateInterpretationSchema } = require('../src/schema');
 const { loadCorpus } = require('../src/rag');
 const { createOpenAICompatibleAdapter } = require('../src/adapters/openai-compatible');
 const { formatAssistantWithCoT, verifyDatasetRecord } = require('../src/training');
@@ -14,16 +15,21 @@ function parseArgs(argv) {
   for (const arg of argv) {
     const m = /^--([a-z0-9-]+)=(.+)$/i.exec(arg);
     if (m) out[m[1]] = m[2];
+    else if (arg.startsWith('--')) out[arg.slice(2)] = '1';
   }
   return out;
 }
 
 /**
  * Distills rich, non-templated natural-language SFT (and optional on-policy DPO pairs)
- * from `distill_prompts_*.jsonl` using a Teacher LLM, validating every output against
- * the recomputed `@tuvi/core` chart before accepting it!
+ * from `distill_prompts_*.jsonl` using an explicitly specified Teacher LLM, validating
+ * every output against the recomputed `@tuvi/core` chart (`requireEngine: true`) before accepting it!
  */
 async function distillFromPrompts(options) {
+  if (!options?.adapter && (!options?.model || !String(options.model).trim())) {
+    throw new Error('Cần chỉ định rõ --model=<tên-model-teacher> (ví dụ --model=Qwen/Qwen2.5-32B-Instruct); không tự động dùng model nhỏ mặc định làm Teacher.');
+  }
+
   const inputPath = path.resolve(options.input);
   const outputPath = path.resolve(options.output);
   const dpoOutputPath = options.dpoOutput ? path.resolve(options.dpoOutput) : null;
@@ -56,8 +62,11 @@ async function distillFromPrompts(options) {
       processed++;
       const item = JSON.parse(line);
       const chartSpec = item.metadata?.chartSpec;
-      const profile = core.getProfile(chartSpec.profileId);
-      const natalResult = core.computeNatal(chartSpec.chart, profile);
+      if (!chartSpec?.chart || !chartSpec?.profileId) {
+        rejected++;
+        continue;
+      }
+      core.computeNatal(chartSpec.chart, core.getProfile(chartSpec.profileId));
       const promptPayload = JSON.parse(item.userPrompt.slice(item.userPrompt.indexOf('{'), item.userPrompt.lastIndexOf('}') + 1));
       const contextStub = {
         promptFacts: promptPayload.facts || [],
@@ -89,40 +98,61 @@ async function distillFromPrompts(options) {
           continue;
         }
 
-        const formatted = formatAssistantWithCoT(gen.response);
-        const candidateRecord = {
-          id: item.id,
-          messages: [
-            { role: 'system', content: item.systemPrompt },
-            { role: 'user', content: item.userPrompt },
-            { role: 'assistant', content: formatted },
-          ],
-          metadata: {
-            ...item.metadata,
-            labelSource: `teacher:${adapter.id}`,
-            hash: natalResult.hash,
-          },
-        };
+        // Validate schema BEFORE formatting, and wrap formatting + verification in try/catch
+        // so malformed Teacher structures (e.g. missing claims or claims: "string") never crash the batch!
+        try {
+          const schemaErrors = validateInterpretationSchema(gen.response);
+          if (schemaErrors.length > 0) {
+            lastErrors = schemaErrors;
+            if (!firstInvalidRaw) {
+              firstInvalidRaw = (typeof gen.rawOutput === 'string' && gen.rawOutput.trim())
+                ? gen.rawOutput
+                : JSON.stringify(gen.response);
+              firstInvalidCode = schemaErrors[0].code;
+            }
+            continue;
+          }
 
-        const check = verifyDatasetRecord(candidateRecord, { corpus });
-        if (check.valid) {
-          finalValidContent = formatted;
-          fs.writeSync(sftFd, `${JSON.stringify(candidateRecord)}\n`);
-          accepted++;
-          break;
-        }
+          const formatted = formatAssistantWithCoT(gen.response);
+          const candidateRecord = {
+            id: item.id,
+            messages: [
+              { role: 'system', content: item.systemPrompt },
+              { role: 'user', content: item.userPrompt },
+              { role: 'assistant', content: formatted },
+            ],
+            metadata: {
+              ...item.metadata,
+              labelSource: `teacher:${adapter.id}`,
+            },
+          };
 
-        lastErrors = check.errors;
-        if (!firstInvalidRaw) {
-          firstInvalidRaw = formatted;
-          firstInvalidCode = check.errors[0]?.code || 'VALIDATION_FAILED';
+          const check = verifyDatasetRecord(candidateRecord, { corpus, requireEngine: true });
+          if (check.valid) {
+            finalValidContent = formatted;
+            fs.writeSync(sftFd, `${JSON.stringify(candidateRecord)}\n`);
+            accepted++;
+            break;
+          }
+
+          lastErrors = check.errors;
+          if (!firstInvalidRaw) {
+            firstInvalidRaw = formatted;
+            firstInvalidCode = check.errors[0]?.code || 'VALIDATION_FAILED';
+          }
+        } catch (unexpectedErr) {
+          const msg = unexpectedErr instanceof Error ? unexpectedErr.message : String(unexpectedErr);
+          lastErrors = [{ code: 'SCHEMA_INVALID', path: '$', message: msg }];
+          if (!firstInvalidRaw) {
+            firstInvalidRaw = typeof gen.rawOutput === 'string' ? gen.rawOutput : '';
+            firstInvalidCode = 'SCHEMA_INVALID';
+          }
         }
       }
 
       if (!finalValidContent) {
         rejected++;
       } else if (dpoFd !== null && firstInvalidRaw) {
-        // Real on-policy DPO pair: Teacher's own failed Attempt 1 vs verified self-corrected output!
         const dpoRecord = {
           id: item.id,
           prompt: [
@@ -157,8 +187,8 @@ async function distillFromPrompts(options) {
 
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.input || !args.output) {
-    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> [--dpo-output=<teacher_dpo.jsonl>] [--model=...] [--base-url=...] [--allow-remote=1] [--limit=100]');
+  if (!args.input || !args.output || !args.model) {
+    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> --model=<ten-model-teacher> [--dpo-output=<teacher_dpo.jsonl>] [--base-url=...] [--allow-remote=1] [--limit=100]');
     process.exit(1);
   }
   distillFromPrompts({

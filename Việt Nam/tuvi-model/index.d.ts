@@ -317,7 +317,8 @@ export function interpretNatal(
     strippedFields: string[];
   };
 }>;
-export function pickRelevantQuotes(quotes: CorpusQuote[], entityKeywords: string[], limit?: number): string[];
+export function computeStructuralChartHash(natal: unknown, profile: unknown): string;
+export function pickRelevantQuotes(quotes: CorpusQuote[], entitySpecs: Array<string | string[]>, limit?: number): string[];
 export function buildChainOfThought(context: AnonymizedContext): string[];
 export function synthesizeGroundedInterpretation(context: AnonymizedContext, seedIndex?: number): InterpretationResponse;
 export function formatAssistantWithCoT(interpretation: InterpretationResponse): string;
@@ -347,13 +348,19 @@ export function buildTrainingBundle(
     responseJsonSchema: ReturnType<typeof buildResponseJsonSchema>;
     metadata: Record<string, unknown>;
   };
+  diagnostics: {
+    chosenValid: boolean;
+    rejectedValid: boolean;
+    piiClean: boolean;
+    claimCount: number;
+  };
 };
 export function sampleStratifiedCharts(options?: {
   count?: number;
   profileId?: string;
   valRatio?: number;
 }): {
-  items: Array<{ split: 'train' | 'val'; birth: unknown; natalResult: any; topic: { focusPalace?: string; question?: string } }>;
+  items: Array<{ split: 'train' | 'val'; splitIndex: number; birth: unknown; natalResult: any; topic: { focusPalace?: string; question?: string } }>;
   coverage: {
     totalCharts: number;
     trainCharts: number;
@@ -365,11 +372,13 @@ export function sampleStratifiedCharts(options?: {
     emptyMingCharts: number;
     mingBranchDistribution: Record<string, number>;
     yinYangGenderDistribution: Record<string, number>;
+    valMingBranchDistribution: Record<string, number>;
+    valYinYangGenderDistribution: Record<string, number>;
   };
 };
 export function verifyDatasetRecord(
   record: unknown,
-  options?: { corpus?: ReturnType<typeof loadCorpus> },
+  options?: { corpus?: ReturnType<typeof loadCorpus>; requireEngine?: boolean },
 ): (ValidationReport & { verifiedAgainstEngine: boolean }) | {
   valid: false;
   verifiedAgainstEngine: boolean;

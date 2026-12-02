@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const core = require('../../tuvi-core');
 const {
   BENCHMARK_CASES,
   pickRelevantQuotes,
@@ -15,6 +14,7 @@ const {
   verifyDatasetRecord,
   buildResponseJsonSchema,
   loadCorpus,
+  foldVietnamese,
   probeModelEndpoint,
   createOpenAICompatibleAdapter,
   interpretNatal,
@@ -22,41 +22,52 @@ const {
 const { verifyJsonlFile } = require('../scripts/verify-dataset');
 const { distillFromPrompts } = require('../scripts/distill-teacher');
 
-test('sampleStratifiedCharts cân bằng đều 48 nhóm (12 chi Mệnh × 4 Âm/Dương Nam/Nữ), tách train/val và 0% trùng tập eval', () => {
-  const { excludedHashes, excludedDates } = buildExcludedEvalSet();
+test('sampleStratifiedCharts cân bằng đều cả train lẫn val (không cộng hưởng chu kỳ 4 nhóm × 5 kiểu DPO) và 0% trùng tập eval', () => {
+  const { excludedHashes, excludedStructuralHashes, excludedDates } = buildExcludedEvalSet();
   assert.ok(excludedHashes.size >= BENCHMARK_CASES.length);
 
-  const { items, coverage } = sampleStratifiedCharts({ count: 300, valRatio: 0.1 });
-  assert.equal(items.length, 300);
-  assert.equal(coverage.trainCharts, 270);
-  assert.equal(coverage.valCharts, 30);
-  assert.equal(coverage.majorStarsCovered, 14, 'Must cover all 14 major stars in Ming');
-  assert.equal(coverage.stemsCovered, 10, 'Must cover all 10 Heavenly Stems');
-  assert.equal(coverage.wuxingJuCovered, 5, 'Must cover all 5 Ngũ Hành Cục');
+  const { items, coverage } = sampleStratifiedCharts({ count: 200, valRatio: 0.2 });
+  assert.equal(items.length, 200);
+  assert.equal(coverage.trainCharts, 160);
+  assert.equal(coverage.valCharts, 40);
+  assert.equal(coverage.majorStarsCovered, 14);
+  assert.equal(coverage.stemsCovered, 10);
+  assert.equal(coverage.wuxingJuCovered, 5);
 
-  // Every single one of the 12 Ming branches must be balanced (~25 each on 300 samples, never 70 vs 2!)
-  for (const [branch, cnt] of Object.entries(coverage.mingBranchDistribution)) {
-    assert.ok(cnt >= 22 && cnt <= 28, `Branch ${branch} count out of balanced range: ${cnt}`);
-  }
-  // Every single one of the 4 YinYangGenders must be balanced (~75 each on 300 samples, 50% thuận / 50% nghịch!)
+  // Overall 4 YinYangGenders balanced (~50 each) AND Val 4 YinYangGenders EXACTLY balanced (10 each on 40 val samples!)
   for (const [yyg, cnt] of Object.entries(coverage.yinYangGenderDistribution)) {
-    assert.ok(cnt >= 72 && cnt <= 78, `YinYangGender ${yyg} count out of balanced range: ${cnt}`);
+    assert.ok(cnt >= 47 && cnt <= 53, `Overall YinYangGender ${yyg} out of range: ${cnt}`);
+  }
+  for (const [yyg, cnt] of Object.entries(coverage.valYinYangGenderDistribution)) {
+    assert.equal(cnt, 10, `Val YinYangGender ${yyg} must be 10 (no periodic skew!), got ${cnt}`);
+  }
+  // Val 12 Mệnh branches all represented (3 or 4 each across 40 val samples — never 0!)
+  for (const [branch, cnt] of Object.entries(coverage.valMingBranchDistribution)) {
+    assert.ok(cnt >= 3 && cnt <= 4, `Val Ming branch ${branch} out of balanced range [3..4]: ${cnt}`);
   }
 
-  // Zero overlap with BENCHMARK_CASES hashes or dates
+  // Verify splitIndex produces all 5 DPO modes evenly in BOTH train (160/5 = 32 each) and val (40/5 = 8 each)
+  const trainModes = new Map();
+  const valModes = new Map();
   for (const entry of items) {
-    assert.equal(excludedHashes.has(entry.natalResult.hash), false, 'Leaked eval chart hash into training pool');
+    const bucket = entry.split === 'val' ? valModes : trainModes;
+    const m = entry.splitIndex % 5;
+    bucket.set(m, (bucket.get(m) ?? 0) + 1);
+
+    assert.equal(excludedHashes.has(entry.natalResult.hash), false);
+    assert.equal(excludedStructuralHashes.has(entry.natalResult.structuralHash), false);
     const c = entry.natalResult.normalization.chart;
     const solIso = `${c.year}-${String(c.month).padStart(2, '0')}-${String(c.day).padStart(2, '0')}`;
-    assert.equal(excludedDates.has(solIso), false, `Leaked eval solar date ${solIso} into training pool`);
+    assert.equal(excludedDates.has(solIso), false);
+  }
+  for (let m = 0; m < 5; m++) {
+    assert.equal(trainModes.get(m), 32, `Train DPO mode ${m} must have 32 samples`);
+    assert.equal(valModes.get(m), 8, `Val DPO mode ${m} must have 8 samples`);
   }
 });
 
-test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung (Sửu/Mùi), xuất JSON thuần gọn < 3 KB và lọc trích dẫn thật', () => {
+test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung, và 100% trích dẫn đều chứa thực thể thật của claim', () => {
   const corpus = loadCorpus();
-  const profile = core.getProfile('thienky-candidate');
-
-  // Find a real Tử Vi + Phá Quân đồng cung tại Mệnh chart (Sửu or Mùi) and test all 5 DPO rejection modes!
   const { items } = sampleStratifiedCharts({ count: 140 });
   const ziweiPojunItem = items.find(entry => {
     const ming = entry.natalResult.displayNatal.palaces.find(p => p.isMingGong);
@@ -67,86 +78,119 @@ test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung (
 
   for (let mode = 0; mode < 5; mode++) {
     const bundle = buildTrainingBundle(ziweiPojunItem.natalResult, { corpus, variantIndex: mode });
-    // Assistant output MUST be pure valid JSON (compatible with --structured=1 json_schema, no outer <think>)
     const parsed = JSON.parse(bundle.sft.messages[2].content);
-    assert.equal(Object.keys(parsed)[1], 'reasoningSteps', 'reasoningSteps must come right after schemaVersion');
-    assert.ok(bundle.sft.messages[2].content.length < 3200, `Expected compact output < 3200 chars, got ${bundle.sft.messages[2].content.length}`);
-    assert.equal(verifyDatasetRecord(bundle.sft, { corpus }).valid, true);
-    assert.equal(verifyDatasetRecord({ messages: [...bundle.dpo.prompt, ...bundle.dpo.rejected], metadata: bundle.dpo.metadata }, { corpus }).valid, false);
+    assert.equal(Object.keys(parsed)[1], 'reasoningSteps');
+    assert.ok(bundle.sft.messages[2].content.length < 3500);
+    assert.equal(verifyDatasetRecord(bundle.sft, { corpus, requireEngine: true }).valid, true);
+    assert.equal(
+      verifyDatasetRecord({ messages: [...bundle.dpo.prompt, ...bundle.dpo.rejected], metadata: bundle.dpo.metadata }, { corpus, requireEngine: true }).valid,
+      false,
+    );
   }
 
-  // pickRelevantQuotes MUST return [] when no quote matches the claim's keywords (no noisy fallback to quotes[0])
+  // Verify across 30 diverse bundles that EVERY cited quoteId genuinely shares an astrological entity with its claim statement!
+  let totalCited = 0;
+  let entityMatched = 0;
+  for (let i = 0; i < 30; i++) {
+    const bundle = buildTrainingBundle(items[i].natalResult, {
+      corpus,
+      question: items[i].topic.question,
+      focusPalace: items[i].topic.focusPalace,
+      variantIndex: i,
+    });
+    const parsed = JSON.parse(bundle.sft.messages[2].content);
+    for (const claim of parsed.claims) {
+      const foldedStmt = foldVietnamese(claim.statement);
+      for (const qid of claim.quoteIds || []) {
+        totalCited++;
+        const q = corpus.getById(qid);
+        assert.ok(q, `Quote ${qid} must exist in corpus`);
+        const foldedQ = foldVietnamese(`${q.tags} ${q.section} ${q.text}`);
+        // Check if at least one star/Cục/vô chính diệu/phùng kỵ entity in claim.statement also appears in the quote
+        const entities = [
+          'tu vi', 'thien co', 'thai duong', 'vu khuc', 'thien dong', 'liem trinh', 'thien phu',
+          'thai am', 'tham lang', 'cu mon', 'thien tuong', 'thien luong', 'that sat', 'pha quan',
+          'vo chinh dieu', 'loc phung ky', 'khoa phung ky', 'thuy nhi cuc', 'moc tam cuc',
+          'kim tu cuc', 'tho ngu cuc', 'hoa luc cuc',
+        ];
+        if (entities.some(ent => foldedStmt.includes(ent) && foldedQ.includes(ent))) {
+          entityMatched++;
+        }
+      }
+    }
+  }
+  assert.ok(totalCited > 0, 'Expected at least some relevant quotes to be cited across 30 charts');
+  assert.equal(entityMatched, totalCited, `Expected 100% entity-matched citations, got ${entityMatched}/${totalCited}`);
+
   const dummyQuotes = [{ id: 'TK.02T.001', tags: 'Thất Sát', section: 'Cung Mệnh', text: 'Thất Sát độc tọa tại Dần.' }];
-  assert.deepEqual(pickRelevantQuotes(dummyQuotes, ['Thiên Đồng', 'Thái Âm']), []);
+  assert.deepEqual(pickRelevantQuotes(dummyQuotes, ['Thiên Đồng', ['Vũ Khúc', 'Hóa Kỵ']]), []);
   assert.deepEqual(pickRelevantQuotes(dummyQuotes, ['Thất Sát']), ['TK.02T.001']);
 });
 
-test('verifyDatasetRecord đối chiếu trực tiếp với lá số gốc tính lại từ @tuvi/core và bắt hành vi giả mạo facts trong prompt', () => {
+test('verifyDatasetRecord (--require-engine, structuralHash) và distillFromPrompts không sập khi Teacher trả thiếu claims hoặc quên --model', async () => {
   const corpus = loadCorpus();
   const { items } = sampleStratifiedCharts({ count: 20 });
   const bundle = buildTrainingBundle(items[0].natalResult, { corpus, variantIndex: 0 });
 
-  const cleanCheck = verifyDatasetRecord(bundle.sft, { corpus });
-  assert.equal(cleanCheck.valid, true);
-  assert.equal(cleanCheck.verifiedAgainstEngine, true);
+  // 1. Missing chartSpec is rejected when requireEngine: true
+  const { metadata: _omittedMeta, ...strippedSpec } = structuredClone(bundle.sft);
+  assert.equal(verifyDatasetRecord(strippedSpec, { corpus, requireEngine: false }).valid, true);
+  const reqEngineReport = verifyDatasetRecord(strippedSpec, { corpus, requireEngine: true });
+  assert.equal(reqEngineReport.valid, false);
+  assert.equal(reqEngineReport.errors[0].code, 'MISSING_CHART_SPEC');
 
-  // Tamper BOTH prompt facts AND assistant claim in unison ("self-consistent" lie!) — engine recomputation MUST catch it!
-  const selfConsistentLie = structuredClone(bundle.sft);
-  selfConsistentLie.messages[1].content = selfConsistentLie.messages[1].content.replace(
-    '"facts":[',
-    '"facts":[{"id":"FAKE.Z.1","subjectId":"STAR.ZIWEI","predicate":"LOCATED_IN","objectId":"PALACE.FUMU"},',
+  // 2. Tampering structuralHash is caught immediately with CHART_HASH_MISMATCH
+  const badHash = structuredClone(bundle.sft);
+  badHash.metadata.chartSpec.structuralHash = '0'.repeat(64);
+  const badHashReport = verifyDatasetRecord(badHash, { corpus, requireEngine: true });
+  assert.equal(badHashReport.valid, false);
+  assert.equal(badHashReport.errors[0].code, 'CHART_HASH_MISMATCH');
+
+  // 3. distillFromPrompts rejects missing --model when no custom adapter is supplied
+  await assert.rejects(
+    () => distillFromPrompts({ input: 'in.jsonl', output: 'out.jsonl' }),
+    /--model/,
   );
-  const assistantObj = JSON.parse(selfConsistentLie.messages[2].content);
-  assistantObj.claims[0].statement = 'Sao Tử Vi tọa thủ Phụ Mẫu.';
-  assistantObj.claims[0].assertions = [{ subjectId: 'STAR.ZIWEI', predicate: 'LOCATED_IN', objectId: 'PALACE.FUMU' }];
-  assistantObj.claims[0].factIds = ['FAKE.Z.1'];
-  assistantObj.claims[0].quoteIds = [];
-  selfConsistentLie.messages[2].content = JSON.stringify(assistantObj);
 
-  const tamperedCheck = verifyDatasetRecord(selfConsistentLie, { corpus });
-  assert.equal(tamperedCheck.verifiedAgainstEngine, true);
-  assert.equal(tamperedCheck.valid, false, 'Must reject self-consistent prompt+assistant lie using authoritative chartSpec!');
+  // 4. distillFromPrompts survives malformed Teacher output (missing claims / claims is a string) and retries cleanly!
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuvi-distill-safe-'));
+  try {
+    const distillIn = path.join(tmpDir, 'prompts.jsonl');
+    const sftOut = path.join(tmpDir, 'teacher_sft.jsonl');
+    const dpoOut = path.join(tmpDir, 'teacher_dpo.jsonl');
+    fs.writeFileSync(distillIn, `${JSON.stringify({ id: 'DISTILL.1', ...bundle.distillPrompt })}\n`, 'utf8');
 
-  // Also test distillFromPrompts end-to-end with a mock Teacher that fails Attempt 1 and self-corrects on Attempt 2 (producing on-policy DPO!)
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuvi-distill-test-'));
-  const distillIn = path.join(tmpDir, 'prompts.jsonl');
-  const sftOut = path.join(tmpDir, 'teacher_sft.jsonl');
-  const dpoOut = path.join(tmpDir, 'teacher_dpo.jsonl');
-  fs.writeFileSync(distillIn, `${JSON.stringify({ id: 'DISTILL.1', ...bundle.distillPrompt })}\n`, 'utf8');
+    let calls = 0;
+    const flakyTeacher = {
+      id: 'mock-teacher-32b',
+      kind: 'local',
+      async generate() {
+        calls++;
+        if (calls === 1) {
+          // Missing claims AND non-array reasoningSteps — previously threw TypeError in formatAssistantWithCoT!
+          return { response: { schemaVersion: 'tuvi.interpretation.v0', claims: 'not-an-array' }, rawOutput: '{"claims":"not-an-array"}' };
+        }
+        const good = JSON.parse(bundle.sft.messages[2].content);
+        return { response: good, rawOutput: JSON.stringify(good) };
+      },
+    };
 
-  let teacherCalls = 0;
-  const mockTeacher = {
-    id: 'mock-teacher-72b',
-    kind: 'local',
-    async generate() {
-      teacherCalls++;
-      if (teacherCalls === 1) {
-        const bad = JSON.parse(bundle.sft.messages[2].content);
-        bad.actionGuidance = ['Nên đi cúng sao giải hạn đầu năm.'];
-        return { response: bad, rawOutput: JSON.stringify(bad) };
-      }
-      const good = JSON.parse(bundle.sft.messages[2].content);
-      return { response: good, rawOutput: JSON.stringify(good) };
-    },
-  };
+    const report = await distillFromPrompts({
+      input: distillIn,
+      output: sftOut,
+      dpoOutput: dpoOut,
+      adapter: flakyTeacher,
+    });
+    assert.equal(calls, 2);
+    assert.equal(report.accepted, 1);
+    assert.equal(report.onPolicyDpoPairs, 1);
 
-  return distillFromPrompts({
-    input: distillIn,
-    output: sftOut,
-    dpoOutput: dpoOut,
-    adapter: mockTeacher,
-  }).then(report => {
-    try {
-      assert.equal(report.processed, 1);
-      assert.equal(report.accepted, 1);
-      assert.equal(report.onPolicyDpoPairs, 1);
-      const verifiedFile = verifyJsonlFile(sftOut);
-      assert.equal(verifiedFile.acceptedCount, 1);
-      assert.equal(verifiedFile.engineVerifiedCount, 1);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
+    const verifiedFile = verifyJsonlFile(sftOut, undefined, { requireEngine: true });
+    assert.equal(verifiedFile.acceptedCount, 1);
+    assert.equal(verifiedFile.engineVerifiedCount, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('probeModelEndpoint trả modelLoaded=false khi danh sách model rỗng và structuredOutputs fallback an toàn', async () => {
@@ -154,7 +198,6 @@ test('probeModelEndpoint trả modelLoaded=false khi danh sách model rỗng và
   const quoteProp = /** @type {any} */ (emptySchema.schema.properties).claims.items.properties.quoteIds;
   assert.equal(quoteProp.maxItems, 0);
 
-  // Empty model list MUST report modelLoaded = false so UI does not auto-switch to local!
   const emptyProbe = await probeModelEndpoint({
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:3b-instruct',

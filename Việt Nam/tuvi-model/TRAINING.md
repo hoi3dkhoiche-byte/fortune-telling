@@ -4,6 +4,18 @@ Tài liệu này được thiết kế sát thực tế phần cứng máy cá n
 
 ---
 
+## Lưu ý quan trọng về Giấy phép Model & Dữ liệu (Chốt trước khi chọn Model nền)
+
+- **Kho 1.848 câu giảng Thiên Kỷ (`docs tiếng việt/`)**: Giấy phép **CC BY-NC-SA 4.0 (Phi thương mại)**. Mọi mô hình huấn luyện trên dữ liệu chứa trích dẫn nguyên văn từ kho này chỉ phục vụ **nghiên cứu học thuật / cá nhân phi thương mại**.
+- **Giấy phép dòng `Qwen2.5` (đã xác minh trên Hugging Face)**:
+  - **`Qwen2.5-3B-Instruct` và `Qwen2.5-72B-Instruct`**: Dùng **`Qwen Research License` (Phi thương mại)**. Phù hợp cho nhánh nghiên cứu phi thương mại trên máy cá nhân 4 GB VRAM.
+  - **`Qwen2.5-1.5B-Instruct`, `Qwen2.5-7B-Instruct`, `Qwen2.5-14B-Instruct`, `Qwen2.5-32B-Instruct`**: Dùng **`Apache-2.0` (Cho phép thương mại)**.
+- **Nguyên tắc chọn nhánh**:
+  1. **Nhánh Nghiên cứu / Phi thương mại**: Có thể dùng `Qwen2.5-3B-Instruct` (vừa 4 GB VRAM) + chưng cất từ kho giảng Thiên Kỷ.
+  2. **Nhánh Thương mại**: Bắt buộc chọn model nền & Teacher đều thuộc **`Apache-2.0`** (ví dụ `Qwen2.5-1.5B-Instruct` cho 4 GB VRAM hoặc `Qwen2.5-7B-Instruct` với chia tải VRAM+RAM; Teacher dùng `Qwen2.5-32B-Instruct` thay vì `72B`) **VÀ không đưa kho giảng CC BY-NC-SA 4.0 vào tập huấn luyện**.
+
+---
+
 ## Bước 0 (Bắt buộc trước khi Train): Đo Baseline Model gốc với `--structured=1`
 
 Với JSON Schema động khóa cứng `factIds` / `quoteIds` và đặt `reasoningSteps` làm trường đầu tiên trong JSON, một model gốc nhỏ chạy cục bộ có thể đã đạt tỉ lệ qua Validator rất cao mà chưa cần tốn công train ngay.
@@ -32,10 +44,10 @@ npm run build:dataset -- --count=1000 --val-ratio=0.1 --profile=thienky-candidat
 ```
 
 Đặc điểm kỹ thuật của bộ dữ liệu sinh ra:
-- **Phân tầng cân bằng 48 ô (`12 chi cung Mệnh × 4 nhóm Dương Nam / Âm Nam / Dương Nữ / Âm Nữ`)**: Đảm bảo cả đại hạn thuận (Dương Nam, Âm Nữ) lẫn đại hạn nghịch (Âm Nam, Dương Nữ) và toàn bộ 12 chi Mệnh đều phân bố đồng đều (~25%/nhóm, ~8,3%/chi), phủ đủ **14 chính tinh**, **10 Thiên Can Tứ Hóa**, **5 Ngũ Hành Cục** và các ca biên.
+- **Phân tầng cân bằng 48 ô ở cả `train` lẫn `val` (`12 chi cung Mệnh × 4 nhóm Dương Nam / Âm Nam / Dương Nữ / Âm Nữ`)**: Chia tập `val` theo từng ô phân tầng (sắp xếp theo `structuralHash` độc lập với thứ tự sinh) và đánh chỉ số DPO riêng cho từng tập nên cả `train` lẫn `val` đều cân bằng đủ 4 nhóm Âm/Dương Nam/Nữ (~25%/nhóm), đủ 12 chi Mệnh và đủ cả 5 kiểu lỗi DPO (20%/kiểu).
 - **Loại trừ tuyệt đối tập Eval (`BENCHMARK_CASES`)**: Không có bất kỳ lá số hay ngày sinh nào của `eval` lọt vào `train` hoặc `val`.
 - **Đồng nhất 100% định dạng Huấn luyện & Suy luận (`--structured=1`)**: Phần `assistant` là **JSON thuần túy gọn nhẹ** (trung vị đo thực tế trên 1.000 mẫu là `3.353` ký tự ≈ **`1.242` token**, giảm hơn một nửa so với `7.061` ký tự trước đây), đặt `"reasoningSteps"` ngay đầu JSON để mô hình suy luận từng bước ngay bên trong chế độ khóa `json_schema` (không dùng thẻ `<think>` bên ngoài gây xung đột với `--structured=1`).
-- **Trích dẫn `quoteIds` theo độ liên quan thực sự**: Chỉ gắn `quoteId` khi trích dẫn khớp thực thể sao/cung/Tứ Hóa của claim (không gán bừa `quotes[0]` khi không khớp).
+- **Trích dẫn `quoteIds` khớp chặt thực thể**: Chỉ gắn `quoteId` khi trích dẫn chứa chính xác tên sao/cặp sao–Tứ Hóa của claim (không dùng từ khóa chung chung như `'cung Mệnh'` hay `'đại hạn'`, không gán bừa `quotes[0]`).
 
 Các tệp xuất ra trong `./dataset-out`:
 - `distill_prompts_train.jsonl` & `distill_prompts_val.jsonl`: Bộ prompt sạch + `responseJsonSchema` + `metadata.chartSpec` dùng để chưng cất từ Teacher LLM (**khuyến nghị chính để train văn phong tự nhiên**).
@@ -48,14 +60,14 @@ Các tệp xuất ra trong `./dataset-out`:
 Vì dữ liệu tổng hợp bằng luật có cấu trúc câu lặp lại, để huấn luyện mô hình có văn phong luận giải tự nhiên, sắc bén mà vẫn **khớp 100% dữ kiện**, hãy chưng cất qua Teacher LLM lớn (ví dụ `Qwen2.5-32B/72B-Instruct` chạy trên máy chủ vLLM hoặc API đám mây — lưu ý `distill_prompts_*.jsonl` chỉ chứa lá số giả lập ngẫu nhiên, không chứa dữ liệu người dùng thật):
 
 ```powershell
-# Gọi Teacher LLM sinh SFT + tự động thu thập luôn các cặp DPO on-policy (lần 1 Teacher sai vs lần 2 Teacher tự sửa đúng!)
-npm run distill:dataset -- --input=./dataset-out/distill_prompts_train.jsonl --output=./dataset-out/teacher_sft_train.jsonl --dpo-output=./dataset-out/teacher_dpo_train.jsonl --base-url=https://your-vllm-or-api/v1 --model=Qwen/Qwen2.5-72B-Instruct --api-key=YOUR_KEY --allow-remote=1
+# Gọi Teacher LLM sinh SFT + tự động thu thập luôn các cặp DPO on-policy (--model là tham số bắt buộc!)
+npm run distill:dataset -- --input=./dataset-out/distill_prompts_train.jsonl --output=./dataset-out/teacher_sft_train.jsonl --dpo-output=./dataset-out/teacher_dpo_train.jsonl --base-url=https://your-vllm-or-api/v1 --model=Qwen/Qwen2.5-32B-Instruct --api-key=YOUR_KEY --allow-remote=1
 
-# Hoặc nếu bạn tự chạy batch Teacher bên ngoài, kiểm định lại độc lập đối chiếu trực tiếp với @tuvi/core:
-npm run verify:dataset -- --input=./dataset-out/external_teacher.jsonl --output=./dataset-out/teacher_clean.jsonl
+# Kiểm định độc lập đối chiếu bắt buộc với lá số gốc tính lại từ @tuvi/core (--require-engine từ chối mọi bản ghi thiếu chartSpec):
+npm run verify:dataset -- --input=./dataset-out/external_teacher.jsonl --output=./dataset-out/teacher_clean.jsonl --require-engine
 ```
 
-Khác với kiểm tra tự nhất quán thông thường, `verify:dataset` đọc `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật + SHA-256 hash**, kiểm tra mọi `quoteId` có tồn tại trong kho 1.848 câu giảng gốc, kiểm tra mọi `factId` có nằm trong prompt, và quét chặn PII.
+Khác với kiểm tra tự nhất quán thông thường, `verify:dataset -- --require-engine` bắt buộc bản ghi phải có `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật** và so khớp `structuralHash` (mã băm cấu trúc độc lập với phiên bản `package-lock.json` nên nâng cấp thư viện không làm hỏng dữ liệu cũ, nhưng sửa bất kỳ sao/cung/profile nào đều bị bắt ngay), kiểm tra mọi `quoteId` trong kho 1.848 câu giảng gốc, kiểm tra `factId` nằm trong prompt và quét chặn PII.
 
 ---
 
