@@ -24,7 +24,9 @@ const {
   interpretNatal,
 } = require('../src');
 const { verifyJsonlFile } = require('../scripts/verify-dataset');
-const { distillFromPrompts } = require('../scripts/distill-teacher');
+const { distillFromPrompts, isFatalConfigError } = require('../scripts/distill-teacher');
+const { compareEvalReports, buildBlindReviewPacket, tallyBlindReview } = require('../scripts/compare-eval');
+const { runEval } = require('../eval/run-eval');
 
 test('sampleStratifiedCharts cân bằng đều cả train lẫn val, structuralHash đồng nhất trên lá số cách 60 năm (1990-08-15 vs 2050-08-12) và 0% trùng tập eval', () => {
   const profile = core.getProfile('thienky-candidate');
@@ -102,7 +104,7 @@ test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung, 
     const bundle = buildTrainingBundle(ziweiPojunItem.natalResult, { corpus, variantIndex: mode });
     const parsed = JSON.parse(bundle.sft.messages[2].content);
     assert.equal(Object.keys(parsed)[1], 'reasoningSteps');
-    assert.ok(bundle.sft.messages[2].content.length < 3500);
+    assert.ok(bundle.sft.messages[2].content.length < 4000);
     assert.equal(verifyDatasetRecord(bundle.sft, { corpus, requireEngine: true }).valid, true);
     assert.equal(
       verifyDatasetRecord({ messages: [...bundle.dpo.prompt, ...bundle.dpo.rejected], metadata: bundle.dpo.metadata }, { corpus, requireEngine: true }).valid,
@@ -110,11 +112,21 @@ test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung, 
     );
   }
 
-  // Verify across 40 diverse bundles that EVERY cited quoteId matches an astrological entity directly inside userPrompt.retrievedQuotes[*].text!
+  // Verify across 80 diverse bundles:
+  // 1) EVERY cited quoteId matches an astrological entity directly inside userPrompt.retrievedQuotes[*].text
+  // 2) ZERO unsourced personality/behavioral assertions leak into bootstrap-structural claims/summary
+  // 3) Compositional diversity on actionGuidance[0], actionGuidance[1], and disclaimer
   let totalCited = 0;
   let visibleEntityMatched = 0;
   const seenDisclaimerSet = new Set();
-  for (let i = 0; i < 40; i++) {
+  const maskedGuidance0 = new Set();
+  const maskedGuidance1 = new Set();
+  const bannedPersonalityRe = /nội lực tự chủ|tính độc lập|suy nghĩ và hành động|vừa có chuyên môn vừa dễ vướng bận|nỗ lực nửa sau cuộc đời|bản tính và môi trường/iu;
+  const maskEntities = text => text
+    .replace(/(?:Tử Vi|Thiên Cơ|Thái Dương|Vũ Khúc|Thiên Đồng|Liêm Trinh|Thiên Phủ|Thái Âm|Tham Lang|Cự Môn|Thiên Tướng|Thiên Lương|Thất Sát|Phá Quân|Văn Xương|Văn Khúc|Tả Phụ|Hữu Bật)/gu, '<STAR>')
+    .replace(/(?:Mệnh|Phụ Mẫu|Phúc Đức|Điền Trạch|Quan Lộc|Nô Bộc|Thiên Di|Tật Ách|Tài Bạch|Tử Nữ|Phu Thê|Huynh Đệ|Thân)/gu, '<PALACE>');
+
+  for (let i = 0; i < 80; i++) {
     const bundle = buildTrainingBundle(items[i].natalResult, {
       corpus,
       question: items[i].topic.question,
@@ -125,7 +137,12 @@ test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung, 
     const visibleQuoteMap = new Map(promptObj.retrievedQuotes.map(q => [q.id, foldVietnamese(q.text)]));
     const parsed = JSON.parse(bundle.sft.messages[2].content);
     seenDisclaimerSet.add(parsed.disclaimer);
+    maskedGuidance0.add(maskEntities(parsed.actionGuidance[0]));
+    maskedGuidance1.add(maskEntities(parsed.actionGuidance[1]));
+
+    assert.doesNotMatch(parsed.summary, bannedPersonalityRe);
     for (const claim of parsed.claims) {
+      assert.doesNotMatch(claim.statement, bannedPersonalityRe);
       const foldedStmt = foldVietnamese(claim.statement);
       for (const qid of claim.quoteIds || []) {
         totalCited++;
@@ -143,9 +160,11 @@ test('buildTrainingBundle không crash trên Tử Vi + Phá Quân đồng cung, 
       }
     }
   }
-  assert.ok(totalCited > 0, 'Expected at least some relevant quotes to be cited across 40 charts');
+  assert.ok(totalCited > 0, 'Expected at least some relevant quotes to be cited across 80 charts');
   assert.equal(visibleEntityMatched, totalCited, `Expected 100% visible-text entity-matched citations, got ${visibleEntityMatched}/${totalCited}`);
-  assert.ok(seenDisclaimerSet.size >= 25, `Expected diverse compositional disclaimers across 40 samples, got ${seenDisclaimerSet.size}`);
+  assert.ok(seenDisclaimerSet.size >= 40, `Expected diverse compositional disclaimers across 80 samples, got ${seenDisclaimerSet.size}`);
+  assert.ok(maskedGuidance0.size >= 40, `Expected >= 40 masked templates for actionGuidance[0], got ${maskedGuidance0.size}`);
+  assert.ok(maskedGuidance1.size >= 40, `Expected >= 40 masked templates for actionGuidance[1], got ${maskedGuidance1.size}`);
 
   const dummyQuotes = [
     { id: 'TK.02T.001', tags: 'Thất Sát', section: 'Cung Mệnh', text: 'Thất Sát độc tọa tại Dần.' },
@@ -307,9 +326,111 @@ test('verifyDatasetRecord (--require-engine, structuralHash) và distillFromProm
     assert.equal(finalLines.length, 3, 'Output file must contain all 3 valid records with zero duplicates or corrupt fragments');
     assert.deepEqual(finalLines.map(l => JSON.parse(l).id), ['DISTILL.R1', 'DISTILL.R3', 'DISTILL.R2']);
     assert.equal(verifyJsonlFile(resumeSftOut, undefined, { requireEngine: true }).acceptedCount, 3);
+
+    // 6. Permanent HTTP errors (401 Unauthorized, 404 Model Not Found) abort on Call #1 instead of burning 40 calls!
+    assert.equal(isFatalConfigError(new ModelLayerError('ENDPOINT_HTTP_ERROR', 'HTTP 401', { httpStatus: 401 })), true);
+    assert.equal(isFatalConfigError(new ModelLayerError('ENDPOINT_HTTP_ERROR', 'HTTP 404', { httpStatus: 404 })), true);
+    assert.equal(isFatalConfigError(new ModelLayerError('ENDPOINT_HTTP_ERROR', 'HTTP 503', { httpStatus: 503 })), false);
+    assert.equal(isFatalConfigError({ code: 'INVALID_INPUT' }), false, 'Dead INVALID_INPUT code removed');
+
+    let authCalls = 0;
+    const authFailAdapter = {
+      id: 'mock-bad-key',
+      kind: 'remote',
+      async generate() {
+        authCalls++;
+        throw new ModelLayerError('ENDPOINT_HTTP_ERROR', 'HTTP 401 Unauthorized', { httpStatus: 401 });
+      },
+    };
+    await assert.rejects(
+      () => distillFromPrompts({
+        input: resumePrompts,
+        output: path.join(tmpDir, 'auth_fail.jsonl'),
+        adapter: authFailAdapter,
+        transportRetries: 3,
+      }),
+      /401/,
+    );
+    assert.equal(authCalls, 1, 'HTTP 401 must fail fast on the very first call');
+
+    // 7. Circuit breaker stops early after maxConsecutiveFailures consecutive failed prompts!
+    const sixPromptsPath = path.join(tmpDir, 'six_prompts.jsonl');
+    fs.writeFileSync(
+      sixPromptsPath,
+      items.slice(0, 6).map((it, idx) => JSON.stringify({
+        id: `CB.${idx + 1}`,
+        ...buildTrainingBundle(it.natalResult, { corpus, variantIndex: idx }).distillPrompt,
+      })).join('\n') + '\n',
+      'utf8',
+    );
+    let cbCalls = 0;
+    const always503Adapter = {
+      id: 'mock-down-server',
+      kind: 'local',
+      async generate() {
+        cbCalls++;
+        throw new ModelLayerError('ENDPOINT_HTTP_ERROR', 'HTTP 503', { httpStatus: 503 });
+      },
+    };
+    const cbSummary = await distillFromPrompts({
+      input: sixPromptsPath,
+      output: path.join(tmpDir, 'cb_out.jsonl'),
+      adapter: always503Adapter,
+      transportRetries: 0,
+      maxConsecutiveFailures: 3,
+    });
+    assert.equal(cbSummary.circuitBroken, true);
+    assert.equal(cbSummary.processed, 3, 'Circuit breaker must stop at prompt #3 instead of processing all 6');
+    assert.equal(cbCalls, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('compareEvalReports, buildBlindReviewPacket và tallyBlindReview đối chiếu hai model và chấm phiếu mù chính xác', async () => {
+  const baseReport = await runEval({ mode: 'mock' });
+  const weakerReport = structuredClone(baseReport);
+  weakerReport.summary.adapter = 'local:qwen2.5:3b-instruct';
+  weakerReport.summary.passAt1Cases = 7;
+  weakerReport.summary.passAt1Rate = 0.7;
+  weakerReport.summary.smokePassedCases = 8;
+  weakerReport.summary.smokePassRate = 0.8;
+  weakerReport.results[0].valid = false;
+  weakerReport.results[0].interpretation = null;
+  weakerReport.results[0].errors = [{ code: 'STAR_PALACE_CONTRADICTION', path: '$.summary', message: 'Sai vị trí sao' }];
+
+  const strongerReport = structuredClone(baseReport);
+  strongerReport.summary.adapter = 'remote:Qwen/Qwen2.5-32B-Instruct';
+
+  const diff = compareEvalReports(weakerReport, strongerReport);
+  assert.equal(diff.comparedCases, 10);
+  assert.equal(diff.metrics.passAt1Rate.deltaBMinusA, 0.3);
+  assert.equal(diff.agreement.onlyBPassed, 1);
+  assert.equal(diff.agreement.bothPassed, 9);
+
+  const packet = buildBlindReviewPacket(weakerReport, strongerReport, 'seed-test-42');
+  assert.doesNotMatch(packet.markdown, /Qwen2\.5-32B-Instruct/);
+  assert.doesNotMatch(packet.markdown, /qwen2\.5:3b-instruct/);
+  assert.match(packet.markdown, /Ứng viên X/);
+  assert.match(packet.markdown, /Ứng viên Y/);
+
+  // Simulate human reviewer picking whichever candidate (X or Y) corresponds to Model B on the first 4 cases, and TIE on case 5
+  let filled = packet.markdown;
+  const caseIds = Object.keys(packet.key.assignments);
+  for (let i = 0; i < 4; i++) {
+    const cid = caseIds[i];
+    const sideForB = packet.key.assignments[cid].X === 'B' ? 'X' : 'Y';
+    filled = filled.replace(`- [ ] \`${cid}:${sideForB}\``, `- [x] \`${cid}:${sideForB}\``);
+  }
+  filled = filled.replace(`- [ ] \`${caseIds[4]}:TIE\``, `- [x] \`${caseIds[4]}:TIE\``);
+
+  const tally = tallyBlindReview(filled, packet.key);
+  assert.equal(tally.gradedCases, 5);
+  assert.equal(tally.ungradedCases, 5);
+  assert.equal(tally.winsB, 4);
+  assert.equal(tally.winsA, 0);
+  assert.equal(tally.ties, 1);
+  assert.equal(tally.winRateB, 0.8);
 });
 
 test('probeModelEndpoint trả modelLoaded=false khi danh sách model rỗng và structuredOutputs fallback an toàn', async () => {

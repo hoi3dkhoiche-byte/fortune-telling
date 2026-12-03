@@ -430,6 +430,8 @@ async function runEval(options = {}) {
     ? createOpenAICompatibleAdapter({
         ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
         ...(options.model ? { model: options.model } : {}),
+        ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+        ...(options.allowRemote !== undefined ? { allowRemote: Boolean(options.allowRemote) } : {}),
         ...(options.structuredOutputs !== undefined ? { structuredOutputs: options.structuredOutputs } : {}),
       })
     : createMockAdapter());
@@ -526,6 +528,9 @@ async function runEval(options = {}) {
 
       results.push({
         id: item.id,
+        description: item.description,
+        question: item.question || null,
+        focusPalace: item.focusPalace || null,
         valid: v.valid,
         attempts: output.attempts,
         latencyMs: elapsedMs,
@@ -536,6 +541,7 @@ async function runEval(options = {}) {
         citedFacts: v.metrics.citedFactCount,
         citedQuotes: v.metrics.citedQuoteCount,
         errors: v.errors,
+        interpretation: output.interpretation,
       });
     } catch (error) {
       const elapsedMs = Math.round(performance.now() - startedAt);
@@ -600,6 +606,7 @@ function parseCliArgs(argv) {
   for (const arg of argv) {
     const m = /^--([a-z0-9-]+)=(.+)$/i.exec(arg);
     if (m) parsed[m[1]] = m[2];
+    else if (arg.startsWith('--')) parsed[arg.slice(2)] = '1';
   }
   return parsed;
 }
@@ -610,6 +617,8 @@ if (require.main === module) {
     mode: cliArgs.mode,
     model: cliArgs.model,
     baseUrl: cliArgs['base-url'],
+    apiKey: cliArgs['api-key'],
+    allowRemote: cliArgs['allow-remote'] === '1' || cliArgs['allow-remote'] === 'true',
     structuredOutputs: cliArgs.structured ? cliArgs.structured === '1' || cliArgs.structured === 'true' : undefined,
   })
     .then(report => {

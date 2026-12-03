@@ -290,30 +290,30 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     if (!shenFact || !chartSummary.shenPalaceLabelVi) return '.';
     if (chartSummary.shenPalaceId === 'PALACE.MING') {
       return pickSlot([
-        '; đồng thời Thân cư Mệnh tạo thế Mệnh Thân đồng cung nhất quán.',
-        ', kết hợp Thân cư Mệnh nên suy nghĩ và hành động gắn kết chặt chẽ.',
-        '; cung Thân đồng cung tại Mệnh giúp nội lực tự chủ xuyên suốt hậu vận.',
-        ', đi cùng thế Mệnh Thân đồng cung làm tăng tính tập trung vào định hướng bản thân.',
-        '; cấu trúc Thân cư Mệnh giữ cho nguyên tắc ứng xử trước sau đồng nhất.',
-        ', song hành thế Thân đồng cung với Mệnh nên tự thân quyết định nhịp tiến thoái.',
-        '; hơn nữa Thân cư Mệnh cho thấy hậu vận tiếp nối trực tiếp nền tảng tiên thiên.',
-        ', kèm theo thế Mệnh Thân đồng cung củng cố tính độc lập khi hành động.',
+        '; đồng thời cung Thân an ngay tại Mệnh tạo thế Mệnh Thân đồng cung.',
+        ', kết hợp cấu trúc Thân cư Mệnh trên cùng một cung vị.',
+        '; vị trí cung Thân trùng khớp trực tiếp với cung Mệnh.',
+        ', đi cùng bố cục Mệnh Thân đồng cung tại cùng địa chi.',
+        '; trục Mệnh và trục Thân cùng đặt chung tại cung Mệnh.',
+        ', song hành thế Thân cư Mệnh trên mệnh bàn.',
+        '; hơn nữa cung Thân đồng độ trực tiếp tại cung Mệnh.',
+        ', kèm theo thế đứng Mệnh Thân đồng cung không tách cung.',
       ], baseSeed, salt);
     }
     const sp = chartSummary.shenPalaceLabelVi;
     return pickSlot([
-      `, trong khi Thân cư ${sp} định hình trọng tâm hành động về sau.`,
-      `; phần hậu vận dịch chuyển sang trục cung ${sp} do Thân cư ${sp}.`,
-      `, kết hợp thế Thân cư ${sp} làm điểm tựa thực tiễn cho giai đoạn trưởng thành.`,
-      `; còn cung Thân an tại ${sp} phản ánh hướng dồn tâm sức ở hậu vận.`,
-      `, đồng thời Thân cư ${sp} tạo trục phối hợp giữa bản tính và môi trường rèn luyện.`,
-      `; bên cạnh đó Thân cư ${sp} cho thấy nỗ lực nửa sau cuộc đời tập trung vào cung ${sp}.`,
-      `, song hành cùng cấu trúc Thân cư ${sp} dẫn dắt ưu tiên hành xử dài hạn.`,
-      `; mặt khác thế Thân cư ${sp} bổ sung hướng phát triển thực tế ngoài cung gốc.`,
+      `, trong khi cung Thân cư tại cung ${sp}.`,
+      `; phần cung Thân trên bàn số đặt ở trục cung ${sp}.`,
+      `, kết hợp thế Thân cư ${sp} trong bố cục mười hai cung.`,
+      `; còn cung Thân được an tại cung ${sp}.`,
+      `, đồng thời ghi nhận cấu trúc Thân cư ${sp}.`,
+      `; bên cạnh đó trục cung Thân đóng tại cung ${sp}.`,
+      `, song hành cùng vị trí Thân cư ${sp} trên mệnh bàn.`,
+      `; mặt khác cung Thân phân bổ về cung ${sp}.`,
     ], baseSeed, salt);
   };
 
-  // Claim 1: Mệnh & Thân — quoteIds matched strictly on visible quote text containing Mệnh stars or 'vô chính diệu'
+  // Claim 1: Mệnh & Thân — purely structural statements + visible-text entity-matched quoteIds
   if (mingPalace && mingFact) {
     const opener = pickSlot(mingOpeners, baseSeed, 1);
     const b = chartSummary.mingBranchLabelVi;
@@ -329,19 +329,19 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
         `cung Mệnh đóng ở chi ${b} mang cấu trúc Mệnh vô chính diệu`,
         `cung Mệnh đặt tại địa chi ${b} là Mệnh vô chính diệu`,
         `tại địa chi ${b}, cung Mệnh rơi vào thế Mệnh vô chính diệu`,
-        `địa chi ${b} an cung Mệnh theo cách cục Mệnh vô chính diệu`,
-        `nền tảng cung Mệnh tại ${b} biểu hiện thế Mệnh vô chính diệu`,
+        `địa chi ${b} an cung Mệnh theo bố cục Mệnh vô chính diệu`,
+        `vị trí cung Mệnh tại ${b} biểu hiện thế Mệnh vô chính diệu`,
         `cung Mệnh tại chi ${b} không có chính tinh tọa thủ (Mệnh vô chính diệu)`,
       ], baseSeed, 2);
       const bs = chartSummary.mingBorrowedStars.join(', ');
       const borrowClause = chartSummary.mingBorrowedStars.length > 0
         ? pickSlot([
           `, mượn chính tinh ${bs} từ đối cung Thiên Di`,
-          `, thu nhận lực xung chiếu của ${bs} từ đối cung Thiên Di`,
-          `, mượn sao ${bs} bên cung đối diện Thiên Di làm điểm tựa`,
-          `, tiếp nhận ảnh hưởng của ${bs} mượn từ trục Thiên Di đối chiếu`,
-          `, vận dụng tính chất ${bs} từ đối cung Thiên Di chiếu sang`,
-          `, tham chiếu chính tinh ${bs} mượn từ cung Thiên Di xung chiếu`,
+          `, đối chiếu mượn chính tinh ${bs} bên đối cung Thiên Di`,
+          `, mượn sao ${bs} từ cung đối diện Thiên Di trên trục tứ chính`,
+          `, ghi nhận sao mượn ${bs} từ trục đối cung Thiên Di`,
+          `, tham chiếu chính tinh ${bs} từ đối cung Thiên Di chiếu sang`,
+          `, kết nối chính tinh ${bs} mượn ở cung Thiên Di xung chiếu`,
         ], baseSeed, 3)
         : '';
       const rawStmt = `${opener}${emptyCore}${borrowClause}${buildShenClause(4)}`;
@@ -445,11 +445,11 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       for (const set of byPalace.values()) {
         if (set.has('Hóa Lộc') && set.has('Hóa Kỵ')) {
           siHuaSpecs.push('lộc phùng kỵ');
-          extraPattern = '; xuất hiện thế Lộc phùng Kỵ đồng cung cần đặc biệt thận trọng';
+          extraPattern = '; ghi nhận tổ hợp Hóa Lộc và Hóa Kỵ đồng cung (Lộc phùng Kỵ)';
         }
         if (set.has('Hóa Khoa') && set.has('Hóa Kỵ')) {
           siHuaSpecs.push('khoa phùng kỵ');
-          extraPattern = '; xuất hiện thế Khoa phùng Kỵ đồng cung vừa có chuyên môn vừa dễ vướng bận';
+          extraPattern = '; ghi nhận tổ hợp Hóa Khoa và Hóa Kỵ đồng cung (Khoa phùng Kỵ)';
         }
       }
       const shIntro = pickSlot([
@@ -503,10 +503,10 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
         ], baseSeed, 8)
         : pickSlot([
           `Cung ${centerPalace.nameVi} xung chiếu trực tiếp với đối cung ${oppName} trên trục tứ chính.`,
-          `Xét quan hệ cung vị, cung ${centerPalace.nameVi} đối diện trực tiếp với cung ${oppName}, bổ trợ qua lại khi vận hành.`,
-          `Trên tuyến đối cung, ${centerPalace.nameVi} và ${oppName} tạo thành cặp trục tương chiếu không tách rời.`,
-          `Phân tích cung ${centerPalace.nameVi} cần đặt trong thế đối chiếu song phương cùng cung ${oppName}.`,
-          `Trục ${centerPalace.nameVi} – ${oppName} giữ vai trò đối xứng trực tiếp trong cấu trúc tam phương tứ chính.`,
+          `Xét quan hệ cung vị, cung ${centerPalace.nameVi} nằm đối diện trực tiếp với cung ${oppName} trên bàn số.`,
+          `Trên tuyến đối cung, ${centerPalace.nameVi} và ${oppName} tạo thành cặp trục đối xứng trực tiếp.`,
+          `Khảo sát cung ${centerPalace.nameVi} luôn đặt đồng bộ trong thế đối chiếu cùng cung ${oppName}.`,
+          `Trục ${centerPalace.nameVi} – ${oppName} giữ quan hệ đối cung trực tiếp trong cấu trúc tam phương tứ chính.`,
         ], baseSeed, 8);
       claims.push({
         id: nextId(),
@@ -523,31 +523,84 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const jiEntry = chartSummary.siHua.find(item => item.transformation === 'Hóa Kỵ');
   const luEntry = chartSummary.siHua.find(item => item.transformation === 'Hóa Lộc');
   const focusLabel = centerPalace?.nameVi || 'Mệnh';
-  const jiGuidance = jiEntry
+  const oppOfFocusId = findFacts(f => f.subjectId === (centerPalace?.id || 'PALACE.MING') && f.predicate === 'OPPOSITE_TO')[0]?.objectId;
+  const oppFocusLabel = (oppOfFocusId && palaceById.get(oppOfFocusId)?.nameVi) || 'Thiên Di';
+
+  // Compositional structural & methodological guidance (8 × 6 × 5 = 240+ masked variants per slot, zero unsourced personality claims)
+  const g1Verb = pickSlot([
+    'Khi đối chiếu thực tế,',
+    'Trong quá trình khảo sát lá số,',
+    'Để kiểm chứng dữ kiện khách quan,',
+    'Theo trình tự đọc bàn số,',
+    'Khi tra cứu chuyên đề trên mệnh bàn,',
+    'Ở bước rà soát cấu trúc cung vị,',
+    'Nhằm giữ độ chính xác khi tham chiếu,',
+    'Từ bố cục dữ kiện đã trích xuất,',
+  ], baseSeed, 9);
+  const g1Target = jiEntry
     ? pickSlot([
-      `Quản trị cẩn trọng các quyết định liên quan cung ${jiEntry.palaceNameVi} (nơi có ${jiEntry.starNameVi} Hóa Kỵ), ưu tiên kiểm chứng thực tế trước khi cam kết.`,
-      `Tại mảng việc thuộc cung ${jiEntry.palaceNameVi} có ${jiEntry.starNameVi} Hóa Kỵ, nên giữ nguyên tắc minh bạch và dự phòng rủi ro thay vì nóng vội.`,
-      `Lưu tâm tiết chế kỳ vọng ở trục cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ), lấy kỷ luật quy trình làm hàng rào bảo vệ.`,
-      `Đối với cung ${jiEntry.palaceNameVi} chịu tác động của ${jiEntry.starNameVi} Hóa Kỵ, cần rà soát kỹ dữ kiện thực tiễn và tránh quyết định cảm tính.`,
-    ], baseSeed, 9)
+      `cần xem đồng bộ cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ) cùng tuyến tam phương tứ chính`,
+      `nên đặt biến hóa ${jiEntry.starNameVi} Hóa Kỵ tại cung ${jiEntry.palaceNameVi} trong mối liên hệ với đối cung`,
+      `ưu tiên kiểm tra tương quan giữa cung ${jiEntry.palaceNameVi} (có ${jiEntry.starNameVi} Hóa Kỵ) và trục ${focusLabel}`,
+      `hãy đối chiếu vị trí ${jiEntry.starNameVi} Hóa Kỵ ở cung ${jiEntry.palaceNameVi} với các cung tam hợp liên đới`,
+      `cần đọc kèm cung ${jiEntry.palaceNameVi} nơi đóng ${jiEntry.starNameVi} Hóa Kỵ thay vì tách rời từng sao đơn lẻ`,
+      `lưu ý phối hợp dữ kiện ${jiEntry.starNameVi} Hóa Kỵ tại cung ${jiEntry.palaceNameVi} cùng cung Thân (${chartSummary.shenPalaceLabelVi})`,
+    ], baseSeed, 18)
     : pickSlot([
-      `Rèn luyện kỷ luật cá nhân xoay quanh trục cung ${focusLabel} và cung ${chartSummary.shenPalaceLabelVi}.`,
-      `Duy trì nhịp độ tích lũy bền bỉ giữa nền tảng cung ${focusLabel} và hướng hành động tại cung ${chartSummary.shenPalaceLabelVi}.`,
-      `Chủ động nâng cao kỹ năng chuyên môn gắn với trọng tâm cung ${focusLabel} kết hợp cung ${chartSummary.shenPalaceLabelVi}.`,
-    ], baseSeed, 9);
-  const luGuidance = luEntry
+      `cần đọc đồng bộ trục cung ${focusLabel} – ${oppFocusLabel} cùng hai cung tam hợp`,
+      `nên phối hợp dữ kiện cung ${focusLabel} với cung Thân (${chartSummary.shenPalaceLabelVi}) trên toàn bàn số`,
+      `ưu tiên đối chiếu tương quan giữa cung ${focusLabel} và đối cung ${oppFocusLabel}`,
+      `hãy kiểm tra đầy đủ bốn cung tam phương tứ chính xoay quanh cung ${focusLabel}`,
+      `cần đặt cung ${focusLabel} trong tổng thể liên kết với cung ${oppFocusLabel} và cung ${chartSummary.shenPalaceLabelVi}`,
+      `lưu ý xem xét đồng thời cung ${focusLabel} và tuyến đối chiếu ${oppFocusLabel} thay vì nhìn đơn cung`,
+    ], baseSeed, 18);
+  const g1Close = pickSlot([
+    'trước khi rút ra nhận định.',
+    'để tránh suy diễn ngoài tập facts.',
+    'nhằm bảo đảm tính nhất quán với dữ kiện @tuvi/core.',
+    'dựa trên hiện trạng thực tế của đương số.',
+    'thay vì tách lẻ từng chi tiết rời rạc.',
+  ], baseSeed, 19);
+
+  const g2Frame = luEntry
     ? pickSlot([
-      `Phát huy điểm thuận lợi tại cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) bằng năng lực chuyên môn thực chất, không cần cúng sao giải hạn hay dùng bùa chú.`,
-      `Khai thác hợp lý nguồn lực ở cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) qua hành động thực tế; tuyệt đối không mua bùa hay cúng bái.`,
-      `Tận dụng cơ hội tại cung ${luEntry.palaceNameVi} nhờ ${luEntry.starNameVi} Hóa Lộc kết hợp nguyên lý Nhân đạo 1/3, tránh xa việc cúng sao giải hạn.`,
-      `Nuôi dưỡng ưu thế ở cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) bằng lao động thực chất, không áp dụng bùa chú mê tín.`,
+      `Với dữ kiện ${luEntry.starNameVi} Hóa Lộc tại cung ${luEntry.palaceNameVi},`,
+      `Trên phương diện vận dụng nguyên lý Tam Tài (kèm mốc ${luEntry.starNameVi} Hóa Lộc ở cung ${luEntry.palaceNameVi}),`,
+      `Đối chiếu mốc ${luEntry.starNameVi} Hóa Lộc tại cung ${luEntry.palaceNameVi} theo học thuyết Thiên Kỷ,`,
+      `Khi tham khảo vị trí ${luEntry.starNameVi} Hóa Lộc ở cung ${luEntry.palaceNameVi},`,
+      `Gắn kết dữ kiện cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) với nguyên tắc Thiên – Địa – Nhân,`,
+      `Xét điểm phân bổ ${luEntry.starNameVi} Hóa Lộc tại cung ${luEntry.palaceNameVi} dưới góc nhìn thực tiễn,`,
+      `Từ thông tin ${luEntry.starNameVi} Hóa Lộc đóng ở cung ${luEntry.palaceNameVi},`,
+      `Kết hợp mốc cấu trúc cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) và phương pháp Thiên Kỷ,`,
     ], baseSeed, 10)
     : pickSlot([
-      'Vận dụng nguyên lý Nhân đạo 1/3 + Địa lý 1/3 để chủ động cải thiện hoàn cảnh; không phải cúng bái hay mua bùa.',
-      'Theo tinh thần Thiên Kỷ, lấy tri thức và hành vi thực tế để chuyển hóa hoàn cảnh, tuyệt đối không cúng sao giải hạn.',
-      'Tập trung hoàn thiện môi trường sống và năng lực tự thân (Tam Tài), tránh xa bùa chú và hình thức giải hạn mê tín.',
+      'Theo nguyên lý Tam Tài (Thiên 1/3 – Địa 1/3 – Nhân 1/3) của hệ Thiên Kỷ,',
+      'Áp dụng tinh thần Dĩ quả quyết hành trong nghiên cứu mệnh lý,',
+      'Đặt lá số trong khung tham chiếu Nhân đạo 1/3 và Địa lý 1/3,',
+      'Dựa trên quan điểm học thuật thực chứng của khóa giảng Thiên Kỷ,',
+      'Khi sử dụng bản đối chiếu cấu trúc vào đời sống thực tế,',
+      'Theo nguyên tắc tiếp cận phi mê tín của hệ phái Thiên Kỷ,',
     ], baseSeed, 10);
-  const guidanceOptions = [jiGuidance, luGuidance];
+  const g2Action = pickSlot([
+    'trọng tâm luôn đặt ở quyết định thực tế và điều kiện môi trường cụ thể;',
+    'mọi phương án cần dựa trên hành động thực tiễn và tri thức kiểm chứng được;',
+    'ưu tiên giải pháp thực tế về công việc, sinh hoạt và môi trường cư ngụ;',
+    'chỉ sử dụng dữ kiện bàn số như bản đồ tham khảo cho kế hoạch thực tiễn;',
+    'kết quả thực tế phụ thuộc vào lựa chọn hành động cụ thể của con người;',
+    'hướng xử lý đúng đắn luôn đi từ phân tích hoàn cảnh thực tế và năng lực chuyên môn;',
+  ], baseSeed, 20);
+  const g2AntiSuperstition = pickSlot([
+    'tuyệt đối không cần cúng sao giải hạn hay dùng bùa chú.',
+    'không phải cúng bái hay mua bùa dưới bất kỳ hình thức nào.',
+    'hãy bài trừ mê tín như đeo bùa, cúng bái hoặc giải hạn hình thức.',
+    'không áp dụng các nghi lễ cúng giải hạn hay bùa chú vô căn cứ.',
+    'tuyệt đối tránh xa việc mua bùa, yểm bùa hay cúng sao giải hạn.',
+  ], baseSeed, 21);
+
+  const guidanceOptions = [
+    `${g1Verb} ${g1Target} ${g1Close}`,
+    `${g2Frame} ${g2Action} ${g2AntiSuperstition}`,
+  ];
 
   const mingBrief = chartSummary.mingIsEmpty
     ? pickSlot([
@@ -577,30 +630,30 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const sumShen = chartSummary.shenPalaceId === 'PALACE.MING'
     ? pickSlot([
       'Mệnh Thân đồng cung',
-      'Thân cư Mệnh đồng nhất',
+      'Thân cư Mệnh trên cùng chi',
       'cung Thân đồng cung tại Mệnh',
-      'trục Mệnh Thân hội tụ một cung',
+      'trục Mệnh Thân đặt chung một cung',
     ], baseSeed, 13)
     : pickSlot([
       `Thân cư ${chartSummary.shenPalaceLabelVi}`,
-      `hậu vận Thân cư ${chartSummary.shenPalaceLabelVi}`,
+      `trục cung Thân cư ${chartSummary.shenPalaceLabelVi}`,
       `cung Thân an tại ${chartSummary.shenPalaceLabelVi}`,
-      `trục Thân đặt ở ${chartSummary.shenPalaceLabelVi}`,
+      `vị trí Thân đặt ở ${chartSummary.shenPalaceLabelVi}`,
     ], baseSeed, 13);
 
   const sumTail = focusPalaceId
     ? pickSlot([
-      `, trọng tâm phân tích hướng vào cung ${focusLabel}.`,
-      `, ưu tiên khảo sát chuyên sâu tại cung ${focusLabel}.`,
-      `; bài toán trung tâm đặt ở trục cung ${focusLabel}.`,
-      `, tập trung làm rõ tương tác xoay quanh cung ${focusLabel}.`,
+      `, trọng tâm khảo sát đặt tại cung ${focusLabel}.`,
+      `, phạm vi đối chiếu chuyên đề hướng vào cung ${focusLabel}.`,
+      `; cung trọng tâm đang xét là cung ${focusLabel}.`,
+      `, tập trung trích xuất quan hệ xoay quanh cung ${focusLabel}.`,
     ], baseSeed, 14)
     : (jiEntry
       ? pickSlot([
-        `, điểm cần quản trị nằm ở cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ).`,
-        `; lưu ý điều tiết biến số ${jiEntry.starNameVi} Hóa Kỵ tại cung ${jiEntry.palaceNameVi}.`,
-        `, đồng thời theo dõi sát trục cung ${jiEntry.palaceNameVi} nơi có ${jiEntry.starNameVi} Hóa Kỵ.`,
-        `; trọng điểm rèn luyện gắn với việc hóa giải áp lực ở cung ${jiEntry.palaceNameVi}.`,
+        `, ghi nhận ${jiEntry.starNameVi} Hóa Kỵ tại cung ${jiEntry.palaceNameVi}.`,
+        `; biến hóa ${jiEntry.starNameVi} Hóa Kỵ phân bổ ở cung ${jiEntry.palaceNameVi}.`,
+        `, đồng thời trục Hóa Kỵ bản mệnh nằm tại cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ).`,
+        `; vị trí Hóa Kỵ tiên thiên đặt ở cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ).`,
       ], baseSeed, 14)
       : '.');
 
@@ -626,12 +679,12 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
 
   const discScope = pickSlot([
     '; chỉ phục vụ nghiên cứu học thuật, không thay thế quyết định chuyên môn thực tế.',
-    '; nội dung mang tính tham chiếu cấu trúc, không phải phán quyết định mệnh bất biến.',
-    '; người đọc vận dụng linh hoạt vào thực tiễn cá nhân, không xem như tiên tri tuyệt đối.',
-    '; dùng để chiêm nghiệm quy luật tính cách và hoàn cảnh, không thay cho tư vấn y tế, tài chính hay pháp lý.',
-    '; mọi nhận định phản ánh dữ kiện mô hình hóa lá số, kết quả thực tế phụ thuộc nỗ lực tự thân.',
-    '; giá trị sử dụng giới hạn trong phạm vi học thuật phi mê tín theo tinh thần Thiên Kỷ.',
-    '; chỉ hỗ trợ góc nhìn tham khảo có kiểm chứng dữ kiện, không quyết định thay quyền tự chủ của đương số.',
+    '; nội dung mang tính đối chiếu cấu trúc, không phải phán quyết định mệnh bất biến.',
+    '; bản kê dữ kiện dùng cho mục đích tra cứu kỹ thuật, không xem như tiên tri tuyệt đối.',
+    '; phạm vi sử dụng giới hạn trong đối chiếu cấu trúc mệnh bàn, không thay cho tư vấn y tế, tài chính hay pháp lý.',
+    '; mọi nhận định chỉ phản ánh dữ kiện mô hình hóa trên bàn số, không suy diễn ngoài tập facts.',
+    '; giá trị tham khảo giới hạn trong phạm vi học thuật phi mê tín theo nguyên tắc Thiên Kỷ.',
+    '; chỉ trình bày cấu trúc sao – cung đã kiểm chứng, không quyết định thay lựa chọn thực tiễn của đương số.',
   ], baseSeed, 17);
 
   return {

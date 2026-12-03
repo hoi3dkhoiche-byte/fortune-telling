@@ -27,12 +27,22 @@ Với JSON Schema động khóa cứng `factIds` / `quoteIds` và đặt `reason
    ```
    *(Trên 4 GB VRAM + 16 GB RAM: `qwen2.5:3b-instruct` Q4 chiếm ~2.1 GB nên nằm gọn trong VRAM và phản hồi nhanh; `7b` Q4 ~4.7 GB sẽ tràn một phần sang RAM nên chậm hơn; **không nên chạy 14B cục bộ** trên 4 GB VRAM).*
 
-2. Chạy đánh giá Baseline:
+2. Chạy đánh giá Baseline & Đối chiếu trực tiếp với Model lớn (cùng bộ 10 ca chuẩn + Đánh giá mù A/B):
    ```powershell
    cd "Việt Nam/tuvi-model"
+   # Chạy model gốc 3B cục bộ
    npm run eval -- --mode=local --model=qwen2.5:3b-instruct --structured=1 --save-report=./eval/reports/baseline-3b.json
+
+   # (Tùy chọn) Chạy model lớn (ví dụ Qwen2.5-32B-Instruct) trên đúng 10 ca chuẩn này để làm mốc trần
+   npm run eval -- --mode=local --base-url=https://your-vllm-or-api/v1 --model=Qwen/Qwen2.5-32B-Instruct --api-key=YOUR_KEY --allow-remote=1 --structured=1 --save-report=./eval/reports/teacher-32b.json
+
+   # Gộp đối chiếu định lượng Pass@1 / Latency / Lỗi VÀ xuất phiếu chấm mù (Blind A/B) ẩn tên model
+   npm run compare:eval -- --a=./eval/reports/baseline-3b.json --b=./eval/reports/teacher-32b.json --out=./eval/reports/diff-3b-vs-32b.json --blind-out=./eval/reports/blind-ab.md --key-out=./eval/reports/blind-ab.key.json
+
+   # Sau khi đánh dấu [x] vào phiếu blind-ab.md, kiểm phiếu tự động để quyết định có cần fine-tune không:
+   npm run compare:eval -- --tally=./eval/reports/blind-ab.md --key=./eval/reports/blind-ab.key.json
    ```
-   Kiểm tra `passAt1Rate`, `smokePassRate`, `avgLatencyMs` và `errorHistogram`. Nếu `smokePassRate` đã đạt yêu cầu, bạn có thể dùng ngay mà chưa cần fine-tune; nếu cần nâng chất giọng văn Thiên Kỷ và tăng `passAt1Rate`, chuyển sang Bước 1–3.
+   Nếu `baseline-3b` đã đạt `smokePassRate` cao và chất lượng chấm mù sát model lớn thì có thể dùng ngay chưa cần train; nếu cần nâng chất lượng luận giải Thiên Kỷ và tăng `passAt1Rate`, chuyển sang Bước 1–3.
 
 ---
 
@@ -46,7 +56,7 @@ npm run build:dataset -- --count=1000 --val-ratio=0.1 --profile=thienky-candidat
 Đặc điểm kỹ thuật của bộ dữ liệu sinh ra:
 - **Phân tầng cân bằng 48 ô ở cả `train` lẫn `val` (`12 chi cung Mệnh × 4 nhóm Dương Nam / Âm Nam / Dương Nữ / Âm Nữ`)**: Chia tập `val` theo từng ô phân tầng (sắp xếp theo `structuralHash` độc lập với thứ tự sinh) và đánh chỉ số DPO riêng cho từng tập nên cả `train` lẫn `val` đều cân bằng đủ 4 nhóm Âm/Dương Nam/Nữ (~25%/nhóm), đủ 12 chi Mệnh và đủ cả 5 kiểu lỗi DPO (20%/kiểu).
 - **Loại trừ tuyệt đối tập Eval (`BENCHMARK_CASES`), kể cả lá số song sinh chu kỳ 60 năm**: `structuralHash` (`tuvi.structural.v2`) loại bỏ `birthInfo` dương lịch và `lunarYear`/`fourPillars`, chỉ băm dấu vân tay can chi (`yearStem`, `yearBranch`, `lunarMonth`, `lunarDay`, `isLeapMonth`, `hourBranch`, `gender`) cùng cấu trúc 12 cung – sao – Tứ Hóa – đại hạn – `profile`. Hai ngày cách nhau 60 năm có cùng lá số (ví dụ `1990-08-15` và `2050-08-12`) cho ra cùng một `structuralHash` nên bộ khử trùng lặp và `zeroOverlapWithEvalBenchmarks` chặn triệt để cả trùng lặp chéo chu kỳ.
-- **Đồng nhất 100% định dạng Huấn luyện & Suy luận (`--structured=1`)**: Phần `assistant` là **JSON thuần túy gọn nhẹ** (trung vị đo thực tế trên 1.000 mẫu là `3.600` ký tự ≈ **`1.334` token**), đặt `"reasoningSteps"` ngay đầu JSON để mô hình suy luận từng bước ngay bên trong chế độ khóa `json_schema` (không dùng thẻ `<think>` bên ngoài gây xung đột với `--structured=1`).
+- **Đồng nhất 100% định dạng Huấn luyện & Suy luận (`--structured=1`)**: Phần `assistant` là **JSON thuần túy gọn nhẹ** (trung vị đo thực tế trên 1.000 mẫu là `3.692` ký tự ≈ **`1.368` token**), đặt `"reasoningSteps"` ngay đầu JSON để mô hình suy luận từng bước ngay bên trong chế độ khóa `json_schema` (không dùng thẻ `<think>` bên ngoài gây xung đột với `--structured=1`).
 - **Trích dẫn `quoteIds` khớp chặt thực thể ngay trên văn bản trích dẫn hiển thị**: Chỉ gắn `quoteId` khi phần `text` hiển thị trong `userPrompt.retrievedQuotes` chứa chính xác tên sao/cặp sao–Tứ Hóa/Cục của claim (không khớp ngầm qua tiêu đề chương `section`, không gán bừa `quotes[0]`).
 
 Các tệp xuất ra trong `./dataset-out`:
@@ -67,7 +77,7 @@ npm run distill:dataset -- --input=./dataset-out/distill_prompts_train.jsonl --o
 npm run verify:dataset -- --input=./dataset-out/external_teacher.jsonl --output=./dataset-out/teacher_clean.jsonl --require-engine
 ```
 
-`distill:dataset` tự động retry có exponential backoff trên từng prompt khi gặp lỗi mạng, timeout hoặc HTTP lỗi tạm thời (không làm sập cả lô hàng nghìn mẫu), và khi bật `--resume` sẽ đọc các bản ghi đã hoàn thành để nối tiếp (`'a'`) thay vì ghi đè từ đầu. Khác với kiểm tra tự nhất quán thông thường, `verify:dataset -- --require-engine` bắt buộc bản ghi phải có `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật** và so khớp `structuralHash` (mã băm cấu trúc độc lập với phiên bản `package-lock.json` và ngày dương lịch `birthInfo`), kiểm tra mọi `quoteId` trong kho 1.848 câu giảng gốc, kiểm tra `factId` nằm trong prompt và quét chặn PII.
+`distill:dataset` dừng ngay lập tức khi gặp lỗi cấu hình/xác thực vĩnh viễn (`HTTP 400/401/403/404/422`, sai API key, sai tên model, vi phạm PII hoặc bị chặn remote), tích hợp cầu dao ngắt mạch sớm sau `N` mẫu lỗi liên tiếp (`--max-consecutive-failures=5`), trả mã thoát `exit 1` nếu không thu được mẫu hợp lệ nào (`accepted === 0`), đồng thời tự động retry có exponential backoff khi gặp lỗi mạng/HTTP `5xx` tạm thời và nối tiếp an toàn qua `--resume`. Khác với kiểm tra tự nhất quán thông thường, `verify:dataset -- --require-engine` bắt buộc bản ghi phải có `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật** và so khớp `structuralHash` (mã băm cấu trúc độc lập với phiên bản `package-lock.json` và ngày dương lịch `birthInfo`), kiểm tra mọi `quoteId` trong kho 1.848 câu giảng gốc, kiểm tra `factId` nằm trong prompt và quét chặn PII.
 
 ---
 
@@ -90,8 +100,9 @@ Tham số khuyến nghị (Unsloth / LLaMA-Factory):
 # 1. Đóng gói GGUF vào Ollama (Modelfile.example đã đặt sẵn PARAMETER num_ctx 8192)
 ollama create tuvi-thienky:3b -f Modelfile.example
 
-# 2. Chấm điểm so sánh với Baseline Bước 0
+# 2. Chấm điểm sau Fine-tune & đối chiếu trực tiếp (kèm chấm mù A/B) với Baseline Bước 0
 npm run eval -- --mode=local --model=tuvi-thienky:3b --structured=1 --save-report=./eval/reports/finetuned-3b.json
+npm run compare:eval -- --a=./eval/reports/baseline-3b.json --b=./eval/reports/finetuned-3b.json --blind-out=./eval/reports/blind-base-vs-ft.md --key-out=./eval/reports/blind-base-vs-ft.key.json
 
 # 3. Khởi chạy ứng dụng Web
 cd "../tuvi-web"

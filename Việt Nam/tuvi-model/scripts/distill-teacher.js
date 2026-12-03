@@ -98,15 +98,26 @@ function openJsonlOutput(filePath, resume) {
   };
 }
 
+const PERMANENT_HTTP_STATUSES = new Set([400, 401, 403, 404, 422]);
+
 /**
- * Returns true if an adapter error is a permanent security/configuration block that must fail immediately
- * rather than being retried across thousands of prompts.
+ * Returns true if an adapter error is a permanent security/auth/configuration error that must
+ * abort immediately rather than burning retries across thousands of prompts:
+ * - `PRIVACY_VIOLATION` or `REMOTE_ENDPOINT_BLOCKED`
+ * - `ENDPOINT_HTTP_ERROR` with HTTP 400 / 401 / 403 / 404 / 422 (bad API key, unknown model, bad URL, or rejected payload after fallback)
+ *
  * @param {any} err
  * @returns {boolean}
  */
 function isFatalConfigError(err) {
   const code = err?.code;
-  return code === 'PRIVACY_VIOLATION' || code === 'REMOTE_ENDPOINT_BLOCKED' || code === 'INVALID_INPUT';
+  if (code === 'PRIVACY_VIOLATION' || code === 'REMOTE_ENDPOINT_BLOCKED') {
+    return true;
+  }
+  if (code === 'ENDPOINT_HTTP_ERROR' && PERMANENT_HTTP_STATUSES.has(Number(err?.details?.httpStatus))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -126,6 +137,9 @@ async function distillFromPrompts(options) {
   const resume = Boolean(options.resume);
   const maxRetries = Math.max(0, Math.min(4, Number(options.maxRetries ?? 2)));
   const transportRetries = Math.max(0, Math.min(6, Number(options.transportRetries ?? 3)));
+  const maxConsecutiveFailures = options.maxConsecutiveFailures !== undefined
+    ? Math.max(0, Number(options.maxConsecutiveFailures))
+    : 5;
   const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 500));
   const maxRetryDelayMs = Math.max(50, Number(options.maxRetryDelayMs ?? 8000));
   const sleep = typeof options.sleepImpl === 'function'
@@ -159,6 +173,8 @@ async function distillFromPrompts(options) {
   let dpoPairsCollected = 0;
   let transportRetriesUsed = 0;
   let transportFailures = 0;
+  let consecutiveFailures = 0;
+  let circuitBroken = false;
 
   try {
     for (const line of lines) {
@@ -306,21 +322,29 @@ async function distillFromPrompts(options) {
 
       if (!finalValidContent) {
         rejected++;
-      } else if (dpoFd !== null && firstInvalidRaw && !completedDpoKeys.has(itemKey)) {
-        const dpoRecord = {
-          ...(item.id !== undefined ? { id: item.id } : {}),
-          prompt: [
-            { role: 'system', content: item.systemPrompt },
-            { role: 'user', content: item.userPrompt },
-          ],
-          chosen: [{ role: 'assistant', content: finalValidContent }],
-          rejected: [{ role: 'assistant', content: firstInvalidRaw }],
-          rejectionCode: firstInvalidCode,
-          metadata: { ...item.metadata, labelSource: `teacher-on-policy:${adapter.id}` },
-        };
-        fs.writeSync(dpoFd, `${JSON.stringify(dpoRecord)}\n`);
-        completedDpoKeys.add(itemKey);
-        dpoPairsCollected++;
+        consecutiveFailures++;
+        if (maxConsecutiveFailures > 0 && consecutiveFailures >= maxConsecutiveFailures) {
+          circuitBroken = true;
+          break;
+        }
+      } else {
+        consecutiveFailures = 0;
+        if (dpoFd !== null && firstInvalidRaw && !completedDpoKeys.has(itemKey)) {
+          const dpoRecord = {
+            ...(item.id !== undefined ? { id: item.id } : {}),
+            prompt: [
+              { role: 'system', content: item.systemPrompt },
+              { role: 'user', content: item.userPrompt },
+            ],
+            chosen: [{ role: 'assistant', content: finalValidContent }],
+            rejected: [{ role: 'assistant', content: firstInvalidRaw }],
+            rejectionCode: firstInvalidCode,
+            metadata: { ...item.metadata, labelSource: `teacher-on-policy:${adapter.id}` },
+          };
+          fs.writeSync(dpoFd, `${JSON.stringify(dpoRecord)}\n`);
+          completedDpoKeys.add(itemKey);
+          dpoPairsCollected++;
+        }
       }
     }
   } finally {
@@ -340,13 +364,15 @@ async function distillFromPrompts(options) {
     onPolicyDpoPairs: dpoPairsCollected,
     transportRetries: transportRetriesUsed,
     transportFailures,
+    consecutiveFailures,
+    circuitBroken,
   };
 }
 
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
   if (!args.input || !args.output || !args.model) {
-    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> --model=<ten-model-teacher> [--resume] [--dpo-output=<teacher_dpo.jsonl>] [--base-url=...] [--allow-remote=1] [--transport-retries=3] [--retry-delay-ms=500] [--timeout-ms=180000] [--limit=100]');
+    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> --model=<ten-model-teacher> [--resume] [--dpo-output=<teacher_dpo.jsonl>] [--base-url=...] [--allow-remote=1] [--transport-retries=3] [--max-consecutive-failures=5] [--retry-delay-ms=500] [--timeout-ms=180000] [--limit=100]');
     process.exit(1);
   }
   distillFromPrompts({
@@ -361,12 +387,16 @@ if (require.main === module) {
     structuredOutputs: args.structured !== '0',
     maxRetries: args['max-retries'] !== undefined ? Number(args['max-retries']) : undefined,
     transportRetries: args['transport-retries'] !== undefined ? Number(args['transport-retries']) : undefined,
+    maxConsecutiveFailures: args['max-consecutive-failures'] !== undefined ? Number(args['max-consecutive-failures']) : undefined,
     retryDelayMs: args['retry-delay-ms'] !== undefined ? Number(args['retry-delay-ms']) : undefined,
     timeoutMs: args['timeout-ms'] !== undefined ? Number(args['timeout-ms']) : undefined,
     limit: args.limit ? Number(args.limit) : undefined,
   })
     .then(summary => {
       console.log(JSON.stringify(summary, null, 2));
+      if ((summary.processed > 0 && summary.accepted === 0) || summary.circuitBroken) {
+        process.exitCode = 1;
+      }
     })
     .catch(err => {
       console.error(err);
@@ -374,4 +404,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { distillFromPrompts };
+module.exports = { distillFromPrompts, isFatalConfigError };
