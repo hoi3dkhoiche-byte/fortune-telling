@@ -110,17 +110,20 @@ function buildCorpusIndex(docsDir) {
       const id = `TK.${code}.${String(idx).padStart(3, '0')}`;
 
       const bodyTokens = tokenize(text);
-      const tagTokens = tokenize(`${section} ${tags}`);
+      const tagTokens = tokenize(tags);
+      const sectionTokens = tokenize(section);
       const foldedBody = foldVietnamese(text);
-      const foldedTags = foldVietnamese(`${section} ${tags}`);
+      const foldedTags = foldVietnamese(tags);
+      const foldedSection = foldVietnamese(section);
 
       /** @type {Map<string, number>} */
       const tf = new Map();
       for (const t of bodyTokens) tf.set(t, (tf.get(t) ?? 0) + 1);
-      // Tag and section terms carry extra weight because they are curated doctrinal labels.
+      // Curated per-quote tags carry extra weight; multi-quote chapter headings carry only light context weight.
       for (const t of tagTokens) tf.set(t, (tf.get(t) ?? 0) + 2.5);
+      for (const t of sectionTokens) tf.set(t, (tf.get(t) ?? 0) + 0.35);
 
-      const docLen = bodyTokens.length + tagTokens.length * 2.5;
+      const docLen = bodyTokens.length + tagTokens.length * 2.5 + sectionTokens.length * 0.35;
       totalDocLen += docLen;
       for (const term of tf.keys()) {
         docFreq.set(term, (docFreq.get(term) ?? 0) + 1);
@@ -140,6 +143,7 @@ function buildCorpusIndex(docsDir) {
         _docLen: docLen,
         _foldedBody: foldedBody,
         _foldedTags: foldedTags,
+        _foldedSection: foldedSection,
       };
       quotes.push(record);
       byId.set(id, record);
@@ -173,6 +177,9 @@ function buildCorpusIndex(docsDir) {
       }
       if (s.shenPalaceLabelVi) {
         phrases.push({ phrase: `thân cư ${s.shenPalaceLabelVi}`, weight: 2.2 });
+      }
+      if (s.wuxingJuLabelVi) {
+        phrases.push({ phrase: s.wuxingJuLabelVi, weight: 1.8 });
       }
       for (const sh of s.siHua || []) {
         phrases.push({ phrase: sh.transformation, weight: 1.8 });
@@ -323,14 +330,19 @@ function buildCorpusIndex(docsDir) {
         matchedTerms.add(term);
       }
 
-      // Exact phrase boost in curated tags or quote text
+      // Exact phrase boost: prioritize quotes whose own text mentions the entity, using tags as bonus and section as light tie-breaker
       for (const fp of foldedPhrases) {
-        if (record._foldedTags.includes(fp.folded)) {
-          score += 5.0 * fp.weight;
+        if (record._foldedBody.includes(fp.folded)) {
+          score += 4.5 * fp.weight;
           matchedTerms.add(fp.raw);
-        } else if (record._foldedBody.includes(fp.folded)) {
-          score += 2.0 * fp.weight;
+          if (record._foldedTags.includes(fp.folded)) {
+            score += 2.5 * fp.weight;
+          }
+        } else if (record._foldedTags.includes(fp.folded)) {
+          score += 2.5 * fp.weight;
           matchedTerms.add(fp.raw);
+        } else if (record._foldedSection.includes(fp.folded)) {
+          score += 0.4 * fp.weight;
         }
       }
 
@@ -368,7 +380,7 @@ function buildCorpusIndex(docsDir) {
   /**
    * Public clean view of quotes without private indexing fields.
    */
-  const publicQuotes = quotes.map(({ _tf, _docLen, _foldedBody, _foldedTags, ...pub }) => pub);
+  const publicQuotes = quotes.map(({ _tf, _docLen, _foldedBody, _foldedTags, _foldedSection, ...pub }) => pub);
   /** @type {Map<string, any>} */
   const publicById = new Map(publicQuotes.map(q => [q.id, q]));
 

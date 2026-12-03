@@ -115,6 +115,7 @@ export interface CorpusQuote {
 export interface RetrievedQuote extends CorpusQuote {
   score: number;
   matchedTerms: string[];
+  visibleText?: string;
 }
 
 export interface AnonymizedContext {
@@ -317,7 +318,14 @@ export function interpretNatal(
     strippedFields: string[];
   };
 }>;
-export function computeStructuralChartHash(natal: unknown, profile: unknown): string;
+export function computeSexagenaryFingerprint(natal: unknown): string;
+export function computeStructuralChartHash(natal: unknown, profile?: unknown): string;
+export function buildExcludedEvalSet(): {
+  excludedHashes: Set<string>;
+  excludedStructuralHashes: Set<string>;
+  excludedFingerprints: Set<string>;
+  excludedDates: Set<string>;
+};
 export function pickRelevantQuotes(quotes: CorpusQuote[], entitySpecs: Array<string | string[]>, limit?: number): string[];
 export function buildChainOfThought(context: AnonymizedContext): string[];
 export function synthesizeGroundedInterpretation(context: AnonymizedContext, seedIndex?: number): InterpretationResponse;

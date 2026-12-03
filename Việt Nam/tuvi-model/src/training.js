@@ -51,17 +51,43 @@ const TOPIC_PROMPTS = Object.freeze([
 ]);
 
 /**
- * Computes a dependency-independent structural SHA-256 digest of `(natal, profile rules)`
- * so upgrading `package-lock.json` never invalidates previously verified datasets while
- * any tampering of stars, palaces, stems, branches, Tứ Hóa, or profile rules is caught immediately.
+ * Returns a canonical sexagenary & effective-lunar fingerprint
+ * (`yearStem:yearBranch:lunarMonth:lunarDay:isLeapMonth:hourBranch:gender`)
+ * that is invariant across 60-year cycles (e.g. solar 1990-08-15 and 2050-08-12).
  *
  * @param {any} natal
- * @param {any} profile
+ * @returns {string}
+ */
+function computeSexagenaryFingerprint(natal) {
+  const b = natal?.birthInfo || {};
+  const l = natal?.lunarInfo || {};
+  return [
+    l.yearStem ?? '',
+    l.yearBranch ?? '',
+    l.lunarMonth ?? '',
+    l.lunarDay ?? '',
+    l.isLeapMonth ? '1' : '0',
+    b.hour ?? '',
+    b.gender ?? '',
+  ].join(':');
+}
+
+/**
+ * Computes a true date-stripped structural SHA-256 digest of `(sexagenary, chartStructure, profile)`:
+ * - Strips Gregorian `birthInfo.{year,month,day}` and `lunarInfo.{lunarYear,fourPillars,fourPillarsLunar}`
+ *   so two charts 60 years apart with identical palaces, Mệnh, Cục, stars, and Tứ Hóa
+ *   (e.g. 1990-08-15 and 2050-08-12) produce the EXACT same `structuralHash`!
+ * - Independent of `package-lock.json`, while catching any tampering of stars, palaces,
+ *   stems, branches, Tứ Hóa, or profile rules.
+ *
+ * @param {any} natal
+ * @param {any} [profile]
  * @returns {string}
  */
 function computeStructuralChartHash(natal, profile) {
+  const { birthInfo, lunarInfo, ...chartStructure } = natal || {};
   return core.canonicalHash({
-    schemaVersion: 'tuvi.structural.v1',
+    schemaVersion: 'tuvi.structural.v2',
     profile: {
       id: profile?.id ?? '',
       brightnessSchool: profile?.brightnessSchool ?? '',
@@ -69,7 +95,16 @@ function computeStructuralChartHash(natal, profile) {
       lateZi: profile?.lateZi ?? '',
       solarTime: profile?.solarTime ?? '',
     },
-    natal,
+    sexagenary: {
+      yearStem: lunarInfo?.yearStem ?? null,
+      yearBranch: lunarInfo?.yearBranch ?? null,
+      lunarMonth: lunarInfo?.lunarMonth ?? null,
+      lunarDay: lunarInfo?.lunarDay ?? null,
+      isLeapMonth: Boolean(lunarInfo?.isLeapMonth),
+      hourBranch: birthInfo?.hour ?? null,
+      gender: birthInfo?.gender ?? null,
+    },
+    chartStructure,
   });
 }
 
@@ -123,14 +158,17 @@ function pickRelevantQuotes(quotes, entitySpecs, limit = 2) {
 
   const scored = [];
   for (const q of quotes) {
+    // Match strictly against the visible quote text (`q.visibleText ?? q.text`) shown in userPrompt;
+    // curated tags/section act only as a tie-breaker boost once the entity genuinely appears in the quote text!
+    const visibleZone = foldVietnamese(String(q.visibleText ?? q.text ?? ''));
     const tagZone = foldVietnamese(`${q.tags || ''} ${q.section || ''}`);
-    const fullZone = foldVietnamese(`${q.tags || ''} ${q.section || ''} ${q.text || ''}`);
     let relScore = 0;
     for (const parts of normalizedSpecs) {
-      if (parts.every(part => hasFoldedPhrase(tagZone, part))) {
+      if (parts.every(part => hasFoldedPhrase(visibleZone, part))) {
         relScore += 3 * parts.length;
-      } else if (parts.every(part => hasFoldedPhrase(fullZone, part))) {
-        relScore += 1.5 * parts.length;
+        if (parts.every(part => hasFoldedPhrase(tagZone, part))) {
+          relScore += 1.5 * parts.length;
+        }
       }
     }
     if (relScore > 0) {
@@ -180,10 +218,33 @@ function buildChainOfThought(context) {
 }
 
 /**
+ * Deterministic 32-bit mixing helper so independent phrasing slots do not lock-step on `seedIndex % k`.
+ * @param {number} baseSeed
+ * @param {number} salt
+ * @returns {number}
+ */
+function mixSlotSeed(baseSeed, salt) {
+  let h = (Math.imul(baseSeed + 1, 2654435761) ^ Math.imul(salt + 1, 2246822519)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 2246822519) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+/**
+ * @template T
+ * @param {readonly T[]} options
+ * @param {number} baseSeed
+ * @param {number} salt
+ * @returns {T}
+ */
+function pickSlot(options, baseSeed, salt) {
+  return options[mixSlotSeed(baseSeed, salt) % options.length];
+}
+
+/**
  * Generates a compact, schema-compliant structural bootstrap interpretation (`tuvi.interpretation.v0`)
- * grounded strictly in `context.promptFacts` and entity-verified `retrievedQuotes`.
- * Note: Rule-synthesized `bootstrap-structural` samples are solely for format/schema warm-up and
- * DPO grounding; run `distill:dataset` with a Teacher LLM for rich natural-language SFT training.
+ * grounded strictly in `context.promptFacts` and visible-text entity-verified `retrievedQuotes`.
+ * Uses multi-slot compositional phrasing so bootstrap warm-up data avoids rigid 3-template repetition;
+ * as noted in `TRAINING.md`, run `distill:dataset` with a Teacher LLM for full natural-language SFT prose.
  *
  * @param {any} context AnonymizedContext
  * @param {number} [seedIndex]
@@ -200,35 +261,94 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const shenFact = findFacts(f => f.subjectId === 'CHART.SHEN' && f.predicate === 'LOCATED_IN')[0];
   const juFact = findFacts(f => f.predicate === 'HAS_FIVE_ELEMENTS_CLASS')[0];
 
+  const baseSeed = (
+    (Number(seedIndex) || 0) * 131
+    + (mingPalace?.branch ?? 0) * 17
+    + (chartSummary.wuxingJu ?? 0) * 7
+    + usableFacts.length * 3
+  ) >>> 0;
+
   /** @type {any[]} */
   const claims = [];
   let seq = 1;
   const nextId = () => `CLAIM.${seq++}`;
-  const tpl = seedIndex % 3;
 
-  // Claim 1: Mệnh & Thân — quoteIds matched strictly on Mệnh stars or 'vô chính diệu'
+  const mingOpeners = [
+    'Theo tử vi đẩu số, ',
+    'Trên lá số tử vi, ',
+    'Xét trục gốc của mệnh bàn, ',
+    'Khảo sát cấu trúc bản mệnh, ',
+    'Đối chiếu cung gốc trên bàn số, ',
+    'Từ dữ kiện lập cực của mệnh bàn, ',
+    'Theo phép an sao trên lá số tử vi, ',
+    'Quan sát điểm tựa trung tâm của bàn số, ',
+    'Phân tích nền tảng cung bản mệnh, ',
+    '',
+  ];
+
+  const buildShenClause = salt => {
+    if (!shenFact || !chartSummary.shenPalaceLabelVi) return '.';
+    if (chartSummary.shenPalaceId === 'PALACE.MING') {
+      return pickSlot([
+        '; đồng thời Thân cư Mệnh tạo thế Mệnh Thân đồng cung nhất quán.',
+        ', kết hợp Thân cư Mệnh nên suy nghĩ và hành động gắn kết chặt chẽ.',
+        '; cung Thân đồng cung tại Mệnh giúp nội lực tự chủ xuyên suốt hậu vận.',
+        ', đi cùng thế Mệnh Thân đồng cung làm tăng tính tập trung vào định hướng bản thân.',
+        '; cấu trúc Thân cư Mệnh giữ cho nguyên tắc ứng xử trước sau đồng nhất.',
+        ', song hành thế Thân đồng cung với Mệnh nên tự thân quyết định nhịp tiến thoái.',
+        '; hơn nữa Thân cư Mệnh cho thấy hậu vận tiếp nối trực tiếp nền tảng tiên thiên.',
+        ', kèm theo thế Mệnh Thân đồng cung củng cố tính độc lập khi hành động.',
+      ], baseSeed, salt);
+    }
+    const sp = chartSummary.shenPalaceLabelVi;
+    return pickSlot([
+      `, trong khi Thân cư ${sp} định hình trọng tâm hành động về sau.`,
+      `; phần hậu vận dịch chuyển sang trục cung ${sp} do Thân cư ${sp}.`,
+      `, kết hợp thế Thân cư ${sp} làm điểm tựa thực tiễn cho giai đoạn trưởng thành.`,
+      `; còn cung Thân an tại ${sp} phản ánh hướng dồn tâm sức ở hậu vận.`,
+      `, đồng thời Thân cư ${sp} tạo trục phối hợp giữa bản tính và môi trường rèn luyện.`,
+      `; bên cạnh đó Thân cư ${sp} cho thấy nỗ lực nửa sau cuộc đời tập trung vào cung ${sp}.`,
+      `, song hành cùng cấu trúc Thân cư ${sp} dẫn dắt ưu tiên hành xử dài hạn.`,
+      `; mặt khác thế Thân cư ${sp} bổ sung hướng phát triển thực tế ngoài cung gốc.`,
+    ], baseSeed, salt);
+  };
+
+  // Claim 1: Mệnh & Thân — quoteIds matched strictly on visible quote text containing Mệnh stars or 'vô chính diệu'
   if (mingPalace && mingFact) {
+    const opener = pickSlot(mingOpeners, baseSeed, 1);
+    const b = chartSummary.mingBranchLabelVi;
     if (chartSummary.mingIsEmpty) {
       const emptyFacts = findFacts(
         f => f.subjectId === mingPalace.id && (f.predicate === 'HAS_NO_MAJOR_STAR' || f.predicate === 'BORROWS_OPPOSITE_MAJOR_STAR'),
       );
       const selected = [mingFact, ...(shenFact ? [shenFact] : []), ...emptyFacts];
       const qIds = pickRelevantQuotes(retrievedQuotes, ['vô chính diệu', ...chartSummary.mingBorrowedStars], 2);
+      const emptyCore = pickSlot([
+        `cung Mệnh an tại ${b} thuộc thế Mệnh vô chính diệu`,
+        `cung Mệnh lập tại ${b} ở trạng thái Mệnh vô chính diệu`,
+        `cung Mệnh đóng ở chi ${b} mang cấu trúc Mệnh vô chính diệu`,
+        `cung Mệnh đặt tại địa chi ${b} là Mệnh vô chính diệu`,
+        `tại địa chi ${b}, cung Mệnh rơi vào thế Mệnh vô chính diệu`,
+        `địa chi ${b} an cung Mệnh theo cách cục Mệnh vô chính diệu`,
+        `nền tảng cung Mệnh tại ${b} biểu hiện thế Mệnh vô chính diệu`,
+        `cung Mệnh tại chi ${b} không có chính tinh tọa thủ (Mệnh vô chính diệu)`,
+      ], baseSeed, 2);
+      const bs = chartSummary.mingBorrowedStars.join(', ');
       const borrowClause = chartSummary.mingBorrowedStars.length > 0
-        ? `, mượn chính tinh ${chartSummary.mingBorrowedStars.join(', ')} từ đối cung Thiên Di`
+        ? pickSlot([
+          `, mượn chính tinh ${bs} từ đối cung Thiên Di`,
+          `, thu nhận lực xung chiếu của ${bs} từ đối cung Thiên Di`,
+          `, mượn sao ${bs} bên cung đối diện Thiên Di làm điểm tựa`,
+          `, tiếp nhận ảnh hưởng của ${bs} mượn từ trục Thiên Di đối chiếu`,
+          `, vận dụng tính chất ${bs} từ đối cung Thiên Di chiếu sang`,
+          `, tham chiếu chính tinh ${bs} mượn từ cung Thiên Di xung chiếu`,
+        ], baseSeed, 3)
         : '';
-      const shenClause = shenFact && chartSummary.shenPalaceLabelVi
-        ? `; Thân cư ${chartSummary.shenPalaceLabelVi}`
-        : '';
-      const stmtVariants = [
-        `Theo tử vi đẩu số, cung Mệnh an tại ${chartSummary.mingBranchLabelVi} thuộc thế Mệnh vô chính diệu${borrowClause}${shenClause}.`,
-        `Trên lá số tử vi, cung Mệnh lập tại ${chartSummary.mingBranchLabelVi} là Mệnh vô chính diệu${borrowClause}${shenClause}.`,
-        `Cung Mệnh tại ${chartSummary.mingBranchLabelVi} ở trạng thái Mệnh vô chính diệu${borrowClause}${shenClause}.`,
-      ];
+      const rawStmt = `${opener}${emptyCore}${borrowClause}${buildShenClause(4)}`;
       claims.push({
         id: nextId(),
         category: 'menh-than',
-        statement: stmtVariants[tpl],
+        statement: rawStmt.charAt(0).toUpperCase() + rawStmt.slice(1),
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
         quoteIds: qIds,
@@ -246,18 +366,23 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
         .map(s => `${s.nameVi}${mingBrightFacts.length && s.brightnessVi ? ` (${s.brightnessVi})` : ''}`)
         .join(', ');
       const qIds = pickRelevantQuotes(retrievedQuotes, chartSummary.mingMajorStars, 2);
-      const shenClause = shenFact && chartSummary.shenPalaceLabelVi
-        ? `, Thân cư ${chartSummary.shenPalaceLabelVi}`
-        : '';
-      const stmtVariants = [
-        `Cung Mệnh tại ${chartSummary.mingBranchLabelVi} có ${starDetails} tọa thủ Mệnh${shenClause}.`,
-        `Theo tử vi đẩu số, cung Mệnh an tại ${chartSummary.mingBranchLabelVi} với ${starDetails} tọa thủ Mệnh${shenClause}.`,
-        `Trên lá số tử vi, ${starDetails} tọa thủ Mệnh tại chi ${chartSummary.mingBranchLabelVi}${shenClause}.`,
-      ];
+      const starCore = pickSlot([
+        `cung Mệnh tại ${b} có ${starDetails} tọa thủ Mệnh`,
+        `cung Mệnh an tại ${b} với ${starDetails} tọa thủ`,
+        `${starDetails} tọa thủ cung Mệnh tại địa chi ${b}`,
+        `cung Mệnh lập ở chi ${b}, quy tụ ${starDetails} trấn giữ`,
+        `tại chi ${b}, cung Mệnh ghi nhận ${starDetails} đóng giữ`,
+        `địa chi ${b} là nơi an cung Mệnh với ${starDetails} thủ mệnh`,
+        `thế đứng cung Mệnh tại ${b} định hình bởi ${starDetails} tọa thủ`,
+        `cung Mệnh đặt tại chi ${b}, được ${starDetails} tọa thủ làm nòng cốt`,
+        `trung tâm cung Mệnh ở chi ${b} có sự hiện diện của ${starDetails}`,
+        `${starDetails} đóng tại cung Mệnh ở địa chi ${b}`,
+      ], baseSeed, 2);
+      const rawStmt = `${opener}${starCore}${buildShenClause(4)}`;
       claims.push({
         id: nextId(),
         category: 'menh-than',
-        statement: stmtVariants[tpl],
+        statement: rawStmt.charAt(0).toUpperCase() + rawStmt.slice(1),
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
         quoteIds: qIds,
@@ -266,19 +391,33 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     }
   }
 
-  // Claim 2: Ngũ Hành Cục & Đại hạn mở đầu — quoteIds matched strictly on specific Cục label (never generic 'đại hạn')
+  // Claim 2: Ngũ Hành Cục & Đại hạn mở đầu — quoteIds matched strictly on specific Cục label
   const firstDecadal = findFacts(f => f.predicate === 'HAS_DECADAL_AGE_RANGE' && Array.isArray(f.value))
     .sort((a, b) => a.value[0] - b.value[0])[0];
   if (juFact && chartSummary.wuxingJuLabelVi) {
     const selected = [juFact, ...(firstDecadal ? [firstDecadal] : [])];
     const decPalaceName = firstDecadal ? (palaceById.get(firstDecadal.subjectId)?.nameVi || firstDecadal.subjectId) : '';
+    const juCore = pickSlot([
+      `Ngũ hành cục là ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+      `Cục trên lá số thuộc ${chartSummary.wuxingJuLabelVi} ứng với mệnh ${chartSummary.yinYangGender}`,
+      `Bàn số mang kết cấu ${chartSummary.wuxingJuLabelVi} của nhóm ${chartSummary.yinYangGender}`,
+      `Về cục số, mệnh bàn thuộc ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+      `Khung ngũ hành bản mệnh định ở ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+      `Nền tảng ngũ hành cục của lá số là ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+    ], baseSeed, 5);
     const decText = firstDecadal
-      ? `, đại hạn đầu ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi khởi tại cung ${decPalaceName}`
-      : '';
+      ? pickSlot([
+        `, đại hạn đầu ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi khởi tại cung ${decPalaceName}.`,
+        `; chu kỳ đại hạn mở đầu (${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi) đặt ở cung ${decPalaceName}.`,
+        `, mở vận đại hạn tại cung ${decPalaceName} từ ${firstDecadal.value[0]} đến ${firstDecadal.value[1]} tuổi.`,
+        `; nhịp đại hạn đầu tiên ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi vận hành từ cung ${decPalaceName}.`,
+        `, theo đó đại hạn ở cung ${decPalaceName} ${firstDecadal.value[0]}–${firstDecadal.value[1]} tuổi mở màn tiến trình vận hạn.`,
+      ], baseSeed, 6)
+      : '.';
     claims.push({
       id: nextId(),
       category: 'ngu-hanh-cuc',
-      statement: `Ngũ hành cục là ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})${decText}.`,
+      statement: `${juCore}${decText}`,
       assertions: selected.map(toAssertion),
       factIds: selected.map(f => f.id),
       quoteIds: pickRelevantQuotes(retrievedQuotes, [chartSummary.wuxingJuLabelVi], 1),
@@ -287,7 +426,6 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   }
 
   // Claim 3: Tứ Hóa bản mệnh — quoteIds require co-occurrence of [starNameVi, transformation]
-  // (plus 'lộc phùng kỵ' / 'khoa phùng kỵ' ONLY when genuinely co-located on this chart!)
   if (chartSummary.siHua.length > 0) {
     const siHuaFacts = chartSummary.siHua
       .map(item => usableFacts.find(f => f.id === item.factId))
@@ -307,17 +445,25 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       for (const set of byPalace.values()) {
         if (set.has('Hóa Lộc') && set.has('Hóa Kỵ')) {
           siHuaSpecs.push('lộc phùng kỵ');
-          extraPattern = ' (xuất hiện thế Lộc phùng Kỵ đồng cung)';
+          extraPattern = '; xuất hiện thế Lộc phùng Kỵ đồng cung cần đặc biệt thận trọng';
         }
         if (set.has('Hóa Khoa') && set.has('Hóa Kỵ')) {
           siHuaSpecs.push('khoa phùng kỵ');
-          extraPattern = ' (xuất hiện thế Khoa phùng Kỵ đồng cung)';
+          extraPattern = '; xuất hiện thế Khoa phùng Kỵ đồng cung vừa có chuyên môn vừa dễ vướng bận';
         }
       }
+      const shIntro = pickSlot([
+        'Tứ Hóa bản mệnh gồm ',
+        'Trục biến hóa Tứ Hóa tiên thiên ghi nhận ',
+        'Bốn sao Tứ Hóa theo can năm an lần lượt là ',
+        'Cấu trúc Tứ Hóa gốc trên bàn số phân bổ gồm ',
+        'Hệ thống Tứ Hóa bản mệnh xác lập ',
+        'Dữ kiện Tứ Hóa tiên thiên thể hiện ',
+      ], baseSeed, 7);
       claims.push({
         id: nextId(),
         category: 'tu-hoa',
-        statement: `Tứ Hóa bản mệnh gồm ${siHuaClauses}${extraPattern}.`,
+        statement: `${shIntro}${siHuaClauses}${extraPattern}.`,
         assertions: siHuaFacts.map(toAssertion),
         factIds: siHuaFacts.map(f => f.id),
         quoteIds: pickRelevantQuotes(retrievedQuotes, siHuaSpecs, 2),
@@ -326,7 +472,7 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     }
   }
 
-  // Claim 4: Cung trọng tâm & Đối cung — quoteIds matched strictly on specific major stars or non-Mệnh palace + star
+  // Claim 4: Cung trọng tâm & Đối cung — quoteIds matched strictly on visible quote text
   const centerId = focusPalaceId || chartSummary.mingPalaceId || 'PALACE.MING';
   const centerPalace = palaceById.get(centerId) || mingPalace;
   if (centerPalace && (focusPalaceId || seedIndex % 2 === 0)) {
@@ -338,9 +484,6 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
     if (selected.length > 0 && oppFact) {
       const oppName = palaceById.get(oppFact.objectId)?.nameVi || oppFact.objectId;
       const centerStarNames = (centerPalace.majorStars || []).map(s => s.nameVi);
-      const starIntro = centerMajorFacts.length > 0
-        ? `có ${centerStarNames.join(', ')} tọa thủ, `
-        : '';
       /** @type {Array<string | string[]>} */
       const centerSpecs = [];
       if (centerMajorFacts.length > 0) {
@@ -350,10 +493,25 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
       } else if (centerPalace.id !== 'PALACE.MING') {
         centerSpecs.push([centerPalace.nameVi, oppName]);
       }
+      const tpStmt = centerMajorFacts.length > 0
+        ? pickSlot([
+          `Cung ${centerPalace.nameVi} có ${centerStarNames.join(', ')} tọa thủ, xung chiếu trực tiếp với đối cung ${oppName}.`,
+          `Xét tuyến đối xứng, cung ${centerPalace.nameVi} (${centerStarNames.join(', ')} đóng giữ) tạo trục tương tác trực diện với cung ${oppName}.`,
+          `Trên trục xung chiếu, ${centerStarNames.join(', ')} tọa thủ cung ${centerPalace.nameVi}, đối ứng trực tiếp cùng cung ${oppName}.`,
+          `Trọng tâm cung ${centerPalace.nameVi} quy tụ ${centerStarNames.join(', ')}, luôn cần đọc đồng bộ với đối cung ${oppName}.`,
+          `Tại cung ${centerPalace.nameVi} có ${centerStarNames.join(', ')} trấn giữ; khi luận giải phải phối hợp tuyến đối cung ${oppName}.`,
+        ], baseSeed, 8)
+        : pickSlot([
+          `Cung ${centerPalace.nameVi} xung chiếu trực tiếp với đối cung ${oppName} trên trục tứ chính.`,
+          `Xét quan hệ cung vị, cung ${centerPalace.nameVi} đối diện trực tiếp với cung ${oppName}, bổ trợ qua lại khi vận hành.`,
+          `Trên tuyến đối cung, ${centerPalace.nameVi} và ${oppName} tạo thành cặp trục tương chiếu không tách rời.`,
+          `Phân tích cung ${centerPalace.nameVi} cần đặt trong thế đối chiếu song phương cùng cung ${oppName}.`,
+          `Trục ${centerPalace.nameVi} – ${oppName} giữ vai trò đối xứng trực tiếp trong cấu trúc tam phương tứ chính.`,
+        ], baseSeed, 8);
       claims.push({
         id: nextId(),
         category: 'tam-phuong',
-        statement: `Cung ${centerPalace.nameVi} ${starIntro}xung chiếu trực tiếp với đối cung ${oppName}.`,
+        statement: tpStmt,
         assertions: selected.map(toAssertion),
         factIds: selected.map(f => f.id),
         quoteIds: pickRelevantQuotes(retrievedQuotes, centerSpecs, 1),
@@ -365,40 +523,130 @@ function synthesizeGroundedInterpretation(context, seedIndex = 0) {
   const jiEntry = chartSummary.siHua.find(item => item.transformation === 'Hóa Kỵ');
   const luEntry = chartSummary.siHua.find(item => item.transformation === 'Hóa Lộc');
   const focusLabel = centerPalace?.nameVi || 'Mệnh';
-  const guidanceOptions = [
-    jiEntry
-      ? `Quản trị cẩn trọng các quyết định liên quan cung ${jiEntry.palaceNameVi} (nơi có ${jiEntry.starNameVi} Hóa Kỵ), ưu tiên kiểm chứng thực tế trước khi cam kết.`
-      : `Rèn luyện kỷ luật cá nhân xoay quanh trục cung ${focusLabel} và cung ${chartSummary.shenPalaceLabelVi}.`,
-    luEntry
-      ? `Phát huy điểm thuận lợi tại cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) bằng năng lực chuyên môn thực chất, không cần cúng sao giải hạn hay dùng bùa chú.`
-      : 'Vận dụng nguyên lý Nhân đạo 1/3 + Địa lý 1/3 để chủ động cải thiện hoàn cảnh; không phải cúng bái hay mua bùa.',
-  ];
+  const jiGuidance = jiEntry
+    ? pickSlot([
+      `Quản trị cẩn trọng các quyết định liên quan cung ${jiEntry.palaceNameVi} (nơi có ${jiEntry.starNameVi} Hóa Kỵ), ưu tiên kiểm chứng thực tế trước khi cam kết.`,
+      `Tại mảng việc thuộc cung ${jiEntry.palaceNameVi} có ${jiEntry.starNameVi} Hóa Kỵ, nên giữ nguyên tắc minh bạch và dự phòng rủi ro thay vì nóng vội.`,
+      `Lưu tâm tiết chế kỳ vọng ở trục cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ), lấy kỷ luật quy trình làm hàng rào bảo vệ.`,
+      `Đối với cung ${jiEntry.palaceNameVi} chịu tác động của ${jiEntry.starNameVi} Hóa Kỵ, cần rà soát kỹ dữ kiện thực tiễn và tránh quyết định cảm tính.`,
+    ], baseSeed, 9)
+    : pickSlot([
+      `Rèn luyện kỷ luật cá nhân xoay quanh trục cung ${focusLabel} và cung ${chartSummary.shenPalaceLabelVi}.`,
+      `Duy trì nhịp độ tích lũy bền bỉ giữa nền tảng cung ${focusLabel} và hướng hành động tại cung ${chartSummary.shenPalaceLabelVi}.`,
+      `Chủ động nâng cao kỹ năng chuyên môn gắn với trọng tâm cung ${focusLabel} kết hợp cung ${chartSummary.shenPalaceLabelVi}.`,
+    ], baseSeed, 9);
+  const luGuidance = luEntry
+    ? pickSlot([
+      `Phát huy điểm thuận lợi tại cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) bằng năng lực chuyên môn thực chất, không cần cúng sao giải hạn hay dùng bùa chú.`,
+      `Khai thác hợp lý nguồn lực ở cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) qua hành động thực tế; tuyệt đối không mua bùa hay cúng bái.`,
+      `Tận dụng cơ hội tại cung ${luEntry.palaceNameVi} nhờ ${luEntry.starNameVi} Hóa Lộc kết hợp nguyên lý Nhân đạo 1/3, tránh xa việc cúng sao giải hạn.`,
+      `Nuôi dưỡng ưu thế ở cung ${luEntry.palaceNameVi} (${luEntry.starNameVi} Hóa Lộc) bằng lao động thực chất, không áp dụng bùa chú mê tín.`,
+    ], baseSeed, 10)
+    : pickSlot([
+      'Vận dụng nguyên lý Nhân đạo 1/3 + Địa lý 1/3 để chủ động cải thiện hoàn cảnh; không phải cúng bái hay mua bùa.',
+      'Theo tinh thần Thiên Kỷ, lấy tri thức và hành vi thực tế để chuyển hóa hoàn cảnh, tuyệt đối không cúng sao giải hạn.',
+      'Tập trung hoàn thiện môi trường sống và năng lực tự thân (Tam Tài), tránh xa bùa chú và hình thức giải hạn mê tín.',
+    ], baseSeed, 10);
+  const guidanceOptions = [jiGuidance, luGuidance];
 
   const mingBrief = chartSummary.mingIsEmpty
-    ? `Mệnh vô chính diệu tại ${chartSummary.mingBranchLabelVi}`
-    : `Mệnh tại ${chartSummary.mingBranchLabelVi} (${chartSummary.mingMajorStars.join(', ')})`;
+    ? pickSlot([
+      `Mệnh vô chính diệu tại ${chartSummary.mingBranchLabelVi}`,
+      `cung Mệnh tại ${chartSummary.mingBranchLabelVi} thuộc thế Mệnh vô chính diệu`,
+      `thế Mệnh vô chính diệu an ở chi ${chartSummary.mingBranchLabelVi}`,
+      `Mệnh lập tại ${chartSummary.mingBranchLabelVi} (Mệnh vô chính diệu)`,
+    ], baseSeed, 11)
+    : pickSlot([
+      `Mệnh tại ${chartSummary.mingBranchLabelVi} (${chartSummary.mingMajorStars.join(', ')})`,
+      `cung Mệnh an tại ${chartSummary.mingBranchLabelVi} có ${chartSummary.mingMajorStars.join(', ')} tọa thủ`,
+      `${chartSummary.mingMajorStars.join(', ')} tọa thủ Mệnh ở chi ${chartSummary.mingBranchLabelVi}`,
+      `trục Mệnh đóng tại ${chartSummary.mingBranchLabelVi} quy tụ ${chartSummary.mingMajorStars.join(', ')}`,
+    ], baseSeed, 11);
 
-  const disclaimers = [
-    `Tham khảo học thuật từ dữ kiện @tuvi/core (profile '${profile.id}', trạng thái '${profile.status}', bảng sáng '${profile.brightnessSchool}').`,
-    `Bản đối chiếu cấu trúc theo profile '${profile.id}' (${profile.status}, bảng sáng '${profile.brightnessSchool}'); không thay thế quyết định chuyên môn thực tế.`,
-    `Dữ kiện tính tất định bởi @tuvi/core trên cấu hình '${profile.id}' (${profile.status}, '${profile.brightnessSchool}'); dùng cho mục đích nghiên cứu học thuật.`,
-    `Lưu ý: cấu hình '${profile.id}' đang ở mức '${profile.status}' (bảng sáng '${profile.brightnessSchool}'); mọi nhận định chỉ phản ánh dữ kiện cấu trúc lá số.`,
-    `Trích xuất từ lõi @tuvi/core ('${profile.id}' · '${profile.brightnessSchool}'); kết quả phục vụ tham chiếu, không mang tính phán quyết định mệnh.`,
-  ];
+  const sumHead = pickSlot([
+    `Lá số tử vi thuộc ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+    `Tổng quan mệnh bàn ${chartSummary.yinYangGender} mang cục số ${chartSummary.wuxingJuLabelVi}`,
+    `Cấu trúc bàn số định hình trên nền ${chartSummary.wuxingJuLabelVi} của mệnh ${chartSummary.yinYangGender}`,
+    `Khung tổng cục ghi nhận ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender})`,
+    `Theo hệ Thiên Kỷ, mệnh bàn ${chartSummary.yinYangGender} thuộc ${chartSummary.wuxingJuLabelVi}`,
+    `Bức tranh cấu trúc của đương số ${chartSummary.yinYangGender} đặt trên ${chartSummary.wuxingJuLabelVi}`,
+    `Điểm cốt lõi trên lá số tử vi (${chartSummary.yinYangGender}, ${chartSummary.wuxingJuLabelVi})`,
+    `Khảo sát tổng thể bàn số ${chartSummary.yinYangGender} thuộc ${chartSummary.wuxingJuLabelVi}`,
+  ], baseSeed, 12);
+
+  const sumShen = chartSummary.shenPalaceId === 'PALACE.MING'
+    ? pickSlot([
+      'Mệnh Thân đồng cung',
+      'Thân cư Mệnh đồng nhất',
+      'cung Thân đồng cung tại Mệnh',
+      'trục Mệnh Thân hội tụ một cung',
+    ], baseSeed, 13)
+    : pickSlot([
+      `Thân cư ${chartSummary.shenPalaceLabelVi}`,
+      `hậu vận Thân cư ${chartSummary.shenPalaceLabelVi}`,
+      `cung Thân an tại ${chartSummary.shenPalaceLabelVi}`,
+      `trục Thân đặt ở ${chartSummary.shenPalaceLabelVi}`,
+    ], baseSeed, 13);
+
+  const sumTail = focusPalaceId
+    ? pickSlot([
+      `, trọng tâm phân tích hướng vào cung ${focusLabel}.`,
+      `, ưu tiên khảo sát chuyên sâu tại cung ${focusLabel}.`,
+      `; bài toán trung tâm đặt ở trục cung ${focusLabel}.`,
+      `, tập trung làm rõ tương tác xoay quanh cung ${focusLabel}.`,
+    ], baseSeed, 14)
+    : (jiEntry
+      ? pickSlot([
+        `, điểm cần quản trị nằm ở cung ${jiEntry.palaceNameVi} (${jiEntry.starNameVi} Hóa Kỵ).`,
+        `; lưu ý điều tiết biến số ${jiEntry.starNameVi} Hóa Kỵ tại cung ${jiEntry.palaceNameVi}.`,
+        `, đồng thời theo dõi sát trục cung ${jiEntry.palaceNameVi} nơi có ${jiEntry.starNameVi} Hóa Kỵ.`,
+        `; trọng điểm rèn luyện gắn với việc hóa giải áp lực ở cung ${jiEntry.palaceNameVi}.`,
+      ], baseSeed, 14)
+      : '.');
+
+  const discOrigin = pickSlot([
+    `Dữ kiện tính tất định bởi @tuvi/core trên profile '${profile.id}'`,
+    `Bản tổng hợp cấu trúc trích xuất từ lõi @tuvi/core ('${profile.id}')`,
+    `Tham chiếu kỹ thuật dựa trên động cơ an sao @tuvi/core với cấu hình '${profile.id}'`,
+    `Hồ sơ cấu trúc đối chiếu từ @tuvi/core theo chuẩn '${profile.id}'`,
+    `Kết quả phân tích bám sát tập facts của @tuvi/core (cấu hình '${profile.id}')`,
+    `Thông tin suy dẫn từ mô hình cấu trúc @tuvi/core trên profile '${profile.id}'`,
+    `Biên bản đọc cấu trúc mệnh bàn từ @tuvi/core ('${profile.id}')`,
+    `Tài liệu tham khảo học thuật lập từ @tuvi/core với bộ quy tắc '${profile.id}'`,
+  ], baseSeed, 15);
+
+  const discRule = pickSlot([
+    `(trạng thái '${profile.status}', bảng sáng '${profile.brightnessSchool}')`,
+    `(mức xác thực '${profile.status}', hệ độ sáng '${profile.brightnessSchool}')`,
+    `(cờ kiểm chứng '${profile.status}' · bảng sáng '${profile.brightnessSchool}')`,
+    `(chế độ '${profile.status}', thang miếu hãm '${profile.brightnessSchool}')`,
+    `(nhánh cấu hình '${profile.status}', chuẩn độ sáng '${profile.brightnessSchool}')`,
+    `(trạng thái quy ước '${profile.status}', bảng '${profile.brightnessSchool}')`,
+  ], baseSeed, 16);
+
+  const discScope = pickSlot([
+    '; chỉ phục vụ nghiên cứu học thuật, không thay thế quyết định chuyên môn thực tế.',
+    '; nội dung mang tính tham chiếu cấu trúc, không phải phán quyết định mệnh bất biến.',
+    '; người đọc vận dụng linh hoạt vào thực tiễn cá nhân, không xem như tiên tri tuyệt đối.',
+    '; dùng để chiêm nghiệm quy luật tính cách và hoàn cảnh, không thay cho tư vấn y tế, tài chính hay pháp lý.',
+    '; mọi nhận định phản ánh dữ kiện mô hình hóa lá số, kết quả thực tế phụ thuộc nỗ lực tự thân.',
+    '; giá trị sử dụng giới hạn trong phạm vi học thuật phi mê tín theo tinh thần Thiên Kỷ.',
+    '; chỉ hỗ trợ góc nhìn tham khảo có kiểm chứng dữ kiện, không quyết định thay quyền tự chủ của đương số.',
+  ], baseSeed, 17);
 
   return {
     schemaVersion: INTERPRETATION_SCHEMA_VERSION,
     reasoningSteps,
-    summary: `Lá số tử vi thuộc ${chartSummary.wuxingJuLabelVi} (${chartSummary.yinYangGender}), ${mingBrief}, Thân cư ${chartSummary.shenPalaceLabelVi}${focusPalaceId ? `, trọng tâm xét cung ${focusLabel}` : ''}.`,
+    summary: `${sumHead}: ${mingBrief}, ${sumShen}${sumTail}`,
     claims,
     actionGuidance: guidanceOptions,
-    disclaimer: disclaimers[seedIndex % disclaimers.length],
+    disclaimer: `${discOrigin} ${discRule}${discScope}`,
   };
 }
 
 /**
  * Formats an assistant turn as compact, readable pure JSON matching `response_format: json_schema`
- * 1-to-1 (measured ~2,700–3,500 chars ≈ 1,000–1,300 tokens, median ~3,350 chars ≈ 1,240 tokens;
+ * 1-to-1 (measured ~3,000–3,900 chars ≈ 1,110–1,450 tokens, median ~3,600 chars ≈ 1,334 tokens;
  * defensive against partial objects so malformed Teacher outputs never throw TypeError).
  *
  * @param {any} interpretation
@@ -613,12 +861,14 @@ function buildTrainingBundle(natalResult, options = {}) {
 }
 
 /**
- * Computes the set of excluded structural & provenance chart hashes and raw date strings
- * from `BENCHMARK_CASES` across all shipped profiles so zero eval charts can leak into train/val.
+ * Computes the set of excluded structural hashes, sexagenary fingerprints, provenance chart hashes,
+ * and raw date strings from `BENCHMARK_CASES` across all shipped profiles so zero eval charts
+ * (including 60-year cycle twins) can ever leak into train/val.
  */
 function buildExcludedEvalSet() {
   const excludedHashes = new Set();
   const excludedStructuralHashes = new Set();
+  const excludedFingerprints = new Set();
   const excludedDates = new Set();
   for (const item of BENCHMARK_CASES) {
     excludedDates.add(item.birth.date);
@@ -630,13 +880,14 @@ function buildExcludedEvalSet() {
           const comp = core.computeNatal(norm.chart, p);
           excludedHashes.add(comp.hash);
           excludedStructuralHashes.add(computeStructuralChartHash(comp.natal, comp.profile));
+          excludedFingerprints.add(computeSexagenaryFingerprint(comp.natal));
         }
       } catch {
         // Ignore profile-specific unsupported cases
       }
     }
   }
-  return { excludedHashes, excludedStructuralHashes, excludedDates };
+  return { excludedHashes, excludedStructuralHashes, excludedFingerprints, excludedDates };
 }
 
 /**
@@ -654,9 +905,10 @@ function sampleStratifiedCharts(options = {}) {
   const profileId = options.profileId || 'thienky-candidate';
   const valRatio = options.valRatio !== undefined ? Math.max(0, Math.min(0.4, Number(options.valRatio))) : 0.1;
   const profile = core.getProfile(profileId);
-  const { excludedHashes, excludedStructuralHashes, excludedDates } = buildExcludedEvalSet();
+  const { excludedHashes, excludedStructuralHashes, excludedFingerprints, excludedDates } = buildExcludedEvalSet();
 
   const seenHashes = new Set();
+  const seenFingerprints = new Set();
   const coveredMajorStars = new Set();
   const coveredStems = new Set();
   const coveredJu = new Set();
@@ -682,7 +934,9 @@ function sampleStratifiedCharts(options = {}) {
     const ming = decorated.palaces.find(p => p.branch === decorated.mingGongBranch);
     const mingMajors = (ming?.stars || []).filter(s => s.type === 'major').map(s => s.id);
     const structuralHash = computeStructuralChartHash(computed.natal, computed.profile);
+    const sexagenaryFingerprint = computeSexagenaryFingerprint(computed.natal);
     seenHashes.add(structuralHash);
+    seenFingerprints.add(sexagenaryFingerprint);
     for (const id of mingMajors) coveredMajorStars.add(id);
     coveredStems.add(computed.natal.lunarInfo.yearStem);
     coveredJu.add(computed.natal.wuxingJu);
@@ -734,7 +988,14 @@ function sampleStratifiedCharts(options = {}) {
       if (norm.status !== 'ok') return;
       const computed = core.computeNatal(norm.chart, profile);
       const sHash = computeStructuralChartHash(computed.natal, computed.profile);
-      if (excludedHashes.has(computed.hash) || excludedStructuralHashes.has(sHash) || seenHashes.has(sHash)) return;
+      const fp = computeSexagenaryFingerprint(computed.natal);
+      if (
+        excludedHashes.has(computed.hash)
+        || excludedStructuralHashes.has(sHash)
+        || excludedFingerprints.has(fp)
+        || seenHashes.has(sHash)
+        || seenFingerprints.has(fp)
+      ) return;
       const entry = recordChart(seed, norm, computed, idx);
       stratumBuckets.get(`${entry.mingBranch}:${entry.yygLabel}`)?.push(entry);
       totalAdded++;
@@ -798,7 +1059,14 @@ function sampleStratifiedCharts(options = {}) {
 
     const computed = core.computeNatal(norm.chart, profile);
     const sHash = computeStructuralChartHash(computed.natal, computed.profile);
-    if (excludedHashes.has(computed.hash) || excludedStructuralHashes.has(sHash) || seenHashes.has(sHash)) continue;
+    const fp = computeSexagenaryFingerprint(computed.natal);
+    if (
+      excludedHashes.has(computed.hash)
+      || excludedStructuralHashes.has(sHash)
+      || excludedFingerprints.has(fp)
+      || seenHashes.has(sHash)
+      || seenFingerprints.has(fp)
+    ) continue;
 
     const entry = recordChart(candidateBirth, norm, computed, totalAdded);
     stratumBuckets.get(`${entry.mingBranch}:${entry.yygLabel}`)?.push(entry);
@@ -1028,6 +1296,7 @@ function verifyDatasetRecord(record, options = {}) {
 module.exports = {
   BENCHMARK_CASES,
   TOPIC_PROMPTS,
+  computeSexagenaryFingerprint,
   computeStructuralChartHash,
   pickRelevantQuotes,
   buildChainOfThought,

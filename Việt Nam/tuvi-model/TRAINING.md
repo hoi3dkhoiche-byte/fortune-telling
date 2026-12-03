@@ -45,9 +45,9 @@ npm run build:dataset -- --count=1000 --val-ratio=0.1 --profile=thienky-candidat
 
 Đặc điểm kỹ thuật của bộ dữ liệu sinh ra:
 - **Phân tầng cân bằng 48 ô ở cả `train` lẫn `val` (`12 chi cung Mệnh × 4 nhóm Dương Nam / Âm Nam / Dương Nữ / Âm Nữ`)**: Chia tập `val` theo từng ô phân tầng (sắp xếp theo `structuralHash` độc lập với thứ tự sinh) và đánh chỉ số DPO riêng cho từng tập nên cả `train` lẫn `val` đều cân bằng đủ 4 nhóm Âm/Dương Nam/Nữ (~25%/nhóm), đủ 12 chi Mệnh và đủ cả 5 kiểu lỗi DPO (20%/kiểu).
-- **Loại trừ tuyệt đối tập Eval (`BENCHMARK_CASES`)**: Không có bất kỳ lá số hay ngày sinh nào của `eval` lọt vào `train` hoặc `val`.
-- **Đồng nhất 100% định dạng Huấn luyện & Suy luận (`--structured=1`)**: Phần `assistant` là **JSON thuần túy gọn nhẹ** (trung vị đo thực tế trên 1.000 mẫu là `3.353` ký tự ≈ **`1.242` token**, giảm hơn một nửa so với `7.061` ký tự trước đây), đặt `"reasoningSteps"` ngay đầu JSON để mô hình suy luận từng bước ngay bên trong chế độ khóa `json_schema` (không dùng thẻ `<think>` bên ngoài gây xung đột với `--structured=1`).
-- **Trích dẫn `quoteIds` khớp chặt thực thể**: Chỉ gắn `quoteId` khi trích dẫn chứa chính xác tên sao/cặp sao–Tứ Hóa của claim (không dùng từ khóa chung chung như `'cung Mệnh'` hay `'đại hạn'`, không gán bừa `quotes[0]`).
+- **Loại trừ tuyệt đối tập Eval (`BENCHMARK_CASES`), kể cả lá số song sinh chu kỳ 60 năm**: `structuralHash` (`tuvi.structural.v2`) loại bỏ `birthInfo` dương lịch và `lunarYear`/`fourPillars`, chỉ băm dấu vân tay can chi (`yearStem`, `yearBranch`, `lunarMonth`, `lunarDay`, `isLeapMonth`, `hourBranch`, `gender`) cùng cấu trúc 12 cung – sao – Tứ Hóa – đại hạn – `profile`. Hai ngày cách nhau 60 năm có cùng lá số (ví dụ `1990-08-15` và `2050-08-12`) cho ra cùng một `structuralHash` nên bộ khử trùng lặp và `zeroOverlapWithEvalBenchmarks` chặn triệt để cả trùng lặp chéo chu kỳ.
+- **Đồng nhất 100% định dạng Huấn luyện & Suy luận (`--structured=1`)**: Phần `assistant` là **JSON thuần túy gọn nhẹ** (trung vị đo thực tế trên 1.000 mẫu là `3.600` ký tự ≈ **`1.334` token**), đặt `"reasoningSteps"` ngay đầu JSON để mô hình suy luận từng bước ngay bên trong chế độ khóa `json_schema` (không dùng thẻ `<think>` bên ngoài gây xung đột với `--structured=1`).
+- **Trích dẫn `quoteIds` khớp chặt thực thể ngay trên văn bản trích dẫn hiển thị**: Chỉ gắn `quoteId` khi phần `text` hiển thị trong `userPrompt.retrievedQuotes` chứa chính xác tên sao/cặp sao–Tứ Hóa/Cục của claim (không khớp ngầm qua tiêu đề chương `section`, không gán bừa `quotes[0]`).
 
 Các tệp xuất ra trong `./dataset-out`:
 - `distill_prompts_train.jsonl` & `distill_prompts_val.jsonl`: Bộ prompt sạch + `responseJsonSchema` + `metadata.chartSpec` dùng để chưng cất từ Teacher LLM (**khuyến nghị chính để train văn phong tự nhiên**).
@@ -60,14 +60,14 @@ Các tệp xuất ra trong `./dataset-out`:
 Vì dữ liệu tổng hợp bằng luật có cấu trúc câu lặp lại, để huấn luyện mô hình có văn phong luận giải tự nhiên, sắc bén mà vẫn **khớp 100% dữ kiện**, hãy chưng cất qua Teacher LLM lớn (ví dụ `Qwen2.5-32B/72B-Instruct` chạy trên máy chủ vLLM hoặc API đám mây — lưu ý `distill_prompts_*.jsonl` chỉ chứa lá số giả lập ngẫu nhiên, không chứa dữ liệu người dùng thật):
 
 ```powershell
-# Gọi Teacher LLM sinh SFT + tự động thu thập luôn các cặp DPO on-policy (--model là tham số bắt buộc!)
-npm run distill:dataset -- --input=./dataset-out/distill_prompts_train.jsonl --output=./dataset-out/teacher_sft_train.jsonl --dpo-output=./dataset-out/teacher_dpo_train.jsonl --base-url=https://your-vllm-or-api/v1 --model=Qwen/Qwen2.5-32B-Instruct --api-key=YOUR_KEY --allow-remote=1
+# Gọi Teacher LLM sinh SFT + DPO on-policy (--model bắt buộc; --resume để chạy tiếp không mất dữ liệu cũ; tự retry có backoff khi lỗi mạng/HTTP)
+npm run distill:dataset -- --input=./dataset-out/distill_prompts_train.jsonl --output=./dataset-out/teacher_sft_train.jsonl --dpo-output=./dataset-out/teacher_dpo_train.jsonl --base-url=https://your-vllm-or-api/v1 --model=Qwen/Qwen2.5-32B-Instruct --api-key=YOUR_KEY --allow-remote=1 --resume
 
 # Kiểm định độc lập đối chiếu bắt buộc với lá số gốc tính lại từ @tuvi/core (--require-engine từ chối mọi bản ghi thiếu chartSpec):
 npm run verify:dataset -- --input=./dataset-out/external_teacher.jsonl --output=./dataset-out/teacher_clean.jsonl --require-engine
 ```
 
-Khác với kiểm tra tự nhất quán thông thường, `verify:dataset -- --require-engine` bắt buộc bản ghi phải có `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật** và so khớp `structuralHash` (mã băm cấu trúc độc lập với phiên bản `package-lock.json` nên nâng cấp thư viện không làm hỏng dữ liệu cũ, nhưng sửa bất kỳ sao/cung/profile nào đều bị bắt ngay), kiểm tra mọi `quoteId` trong kho 1.848 câu giảng gốc, kiểm tra `factId` nằm trong prompt và quét chặn PII.
+`distill:dataset` tự động retry có exponential backoff trên từng prompt khi gặp lỗi mạng, timeout hoặc HTTP lỗi tạm thời (không làm sập cả lô hàng nghìn mẫu), và khi bật `--resume` sẽ đọc các bản ghi đã hoàn thành để nối tiếp (`'a'`) thay vì ghi đè từ đầu. Khác với kiểm tra tự nhất quán thông thường, `verify:dataset -- --require-engine` bắt buộc bản ghi phải có `metadata.chartSpec`, **gọi `@tuvi/core` tính lại lá số thật** và so khớp `structuralHash` (mã băm cấu trúc độc lập với phiên bản `package-lock.json` và ngày dương lịch `birthInfo`), kiểm tra mọi `quoteId` trong kho 1.848 câu giảng gốc, kiểm tra `factId` nằm trong prompt và quét chặn PII.
 
 ---
 

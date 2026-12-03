@@ -498,11 +498,15 @@ function buildPrompts(context, options = {}) {
       ...(value !== undefined ? { value } : {}),
     }));
 
+  const truncateQuoteText = (rawText, quoteMaxLen) => (
+    typeof rawText === 'string' && rawText.length > quoteMaxLen ? `${rawText.slice(0, quoteMaxLen)}…` : String(rawText || '')
+  );
+
   const buildUserPrompt = (factsSlice, quotesSlice, quoteMaxLen) => {
     const compactQuotes = quotesSlice.map(q => ({
       id: q.id,
       source: `${q.sourceFile} [${q.timestamp}]`,
-      text: typeof q.text === 'string' && q.text.length > quoteMaxLen ? `${q.text.slice(0, quoteMaxLen)}…` : q.text,
+      text: truncateQuoteText(q.text, quoteMaxLen),
     }));
 
     const userPayload = {
@@ -544,25 +548,35 @@ function buildPrompts(context, options = {}) {
   const allQuotes = Array.isArray(context.retrievedQuotes) ? context.retrievedQuotes : [];
   let workingFacts = selectedFacts;
   let workingQuotes = allQuotes;
-  let userPrompt = buildUserPrompt(workingFacts, workingQuotes, 360);
+  let activeQuoteMaxLen = 360;
+  let userPrompt = buildUserPrompt(workingFacts, workingQuotes, activeQuoteMaxLen);
   const totalLen = () => systemPrompt.length + 1 + userPrompt.length;
 
   // Enforce configurable token budget progressively across quote length, quote count, and low-priority tail facts
   if (totalLen() > maxCharBudget && workingQuotes.length > 0) {
-    userPrompt = buildUserPrompt(workingFacts, workingQuotes, 200);
+    activeQuoteMaxLen = 200;
+    userPrompt = buildUserPrompt(workingFacts, workingQuotes, activeQuoteMaxLen);
   }
   while (totalLen() > maxCharBudget && workingQuotes.length > 2) {
     workingQuotes = workingQuotes.slice(0, -1);
-    userPrompt = buildUserPrompt(workingFacts, workingQuotes, 180);
+    activeQuoteMaxLen = 180;
+    userPrompt = buildUserPrompt(workingFacts, workingQuotes, activeQuoteMaxLen);
   }
   while (totalLen() > maxCharBudget && workingFacts.length > 10) {
     workingFacts = workingFacts.slice(0, Math.max(10, workingFacts.length - 4));
-    userPrompt = buildUserPrompt(workingFacts, workingQuotes, 180);
+    activeQuoteMaxLen = 180;
+    userPrompt = buildUserPrompt(workingFacts, workingQuotes, activeQuoteMaxLen);
   }
   while (totalLen() > maxCharBudget && workingQuotes.length > 0) {
     workingQuotes = workingQuotes.slice(0, -1);
-    userPrompt = buildUserPrompt(workingFacts, workingQuotes, 160);
+    activeQuoteMaxLen = 160;
+    userPrompt = buildUserPrompt(workingFacts, workingQuotes, activeQuoteMaxLen);
   }
+
+  const includedQuotes = workingQuotes.map(q => ({
+    ...q,
+    visibleText: truncateQuoteText(q.text, activeQuoteMaxLen),
+  }));
 
   const promptChars = systemPrompt.length + userPrompt.length;
   const promptTokensEstimate = estimatePromptTokens(`${systemPrompt}\n${userPrompt}`);
@@ -574,7 +588,7 @@ function buildPrompts(context, options = {}) {
     promptTokensEstimate,
     maxPromptTokens,
     includedFacts: workingFacts,
-    includedQuotes: workingQuotes,
+    includedQuotes,
   };
 }
 

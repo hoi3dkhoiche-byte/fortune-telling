@@ -21,9 +21,99 @@ function parseArgs(argv) {
 }
 
 /**
+ * Builds a deterministic deduplication/resume key for an input prompt record.
+ * Uses explicit `id` when present, falling back to a canonical hash of `(systemPrompt, userPrompt)`.
+ * @param {any} item
+ * @returns {string}
+ */
+function promptResumeKey(item) {
+  if (item?.id !== undefined && item?.id !== null && String(item.id).trim() !== '') {
+    return `id:${String(item.id).trim()}`;
+  }
+  return `hash:${core.canonicalHash({
+    systemPrompt: String(item?.systemPrompt ?? ''),
+    userPrompt: String(item?.userPrompt ?? ''),
+  })}`;
+}
+
+/**
+ * Extracts the matching resume key from a previously written SFT or DPO output record.
+ * @param {any} rec
+ * @returns {string}
+ */
+function outputResumeKey(rec) {
+  if (rec?.id !== undefined && rec?.id !== null && String(rec.id).trim() !== '') {
+    return `id:${String(rec.id).trim()}`;
+  }
+  const msgs = Array.isArray(rec?.messages) ? rec.messages : (Array.isArray(rec?.prompt) ? rec.prompt : []);
+  const sys = msgs.find(m => m?.role === 'system')?.content ?? '';
+  const usr = msgs.find(m => m?.role === 'user')?.content ?? '';
+  return `hash:${core.canonicalHash({ systemPrompt: String(sys), userPrompt: String(usr) })}`;
+}
+
+/**
+ * Opens an output JSONL file safely:
+ * - Default (`resume = false`): truncates/creates with `'w'`.
+ * - Resume (`resume = true`): reads existing complete JSON lines, repairs any crash-truncated
+ *   trailing fragment before appending, and opens in `'a'` mode.
+ *
+ * @param {string} filePath
+ * @param {boolean} resume
+ * @returns {{ fd: number, existingRecords: any[] }}
+ */
+function openJsonlOutput(filePath, resume) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (!resume || !fs.existsSync(filePath)) {
+    return {
+      fd: fs.openSync(filePath, resume ? 'a' : 'w'),
+      existingRecords: [],
+    };
+  }
+
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const rawLines = raw.split(/\r?\n/);
+  const validLines = [];
+  const existingRecords = [];
+  let hadCorruptOrUnterminatedTail = raw.length > 0 && !raw.endsWith('\n');
+
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      existingRecords.push(parsed);
+      validLines.push(trimmed);
+    } catch {
+      hadCorruptOrUnterminatedTail = true;
+    }
+  }
+
+  if (hadCorruptOrUnterminatedTail) {
+    fs.writeFileSync(filePath, validLines.length > 0 ? `${validLines.join('\n')}\n` : '', 'utf8');
+  }
+
+  return {
+    fd: fs.openSync(filePath, 'a'),
+    existingRecords,
+  };
+}
+
+/**
+ * Returns true if an adapter error is a permanent security/configuration block that must fail immediately
+ * rather than being retried across thousands of prompts.
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isFatalConfigError(err) {
+  const code = err?.code;
+  return code === 'PRIVACY_VIOLATION' || code === 'REMOTE_ENDPOINT_BLOCKED' || code === 'INVALID_INPUT';
+}
+
+/**
  * Distills rich, non-templated natural-language SFT (and optional on-policy DPO pairs)
  * from `distill_prompts_*.jsonl` using an explicitly specified Teacher LLM, validating
  * every output against the recomputed `@tuvi/core` chart (`requireEngine: true`) before accepting it!
+ * Supports per-prompt exponential backoff on network/HTTP/timeout errors and `--resume` checkpointing.
  */
 async function distillFromPrompts(options) {
   if (!options?.adapter && (!options?.model || !String(options.model).trim())) {
@@ -33,7 +123,14 @@ async function distillFromPrompts(options) {
   const inputPath = path.resolve(options.input);
   const outputPath = path.resolve(options.output);
   const dpoOutputPath = options.dpoOutput ? path.resolve(options.dpoOutput) : null;
+  const resume = Boolean(options.resume);
   const maxRetries = Math.max(0, Math.min(4, Number(options.maxRetries ?? 2)));
+  const transportRetries = Math.max(0, Math.min(6, Number(options.transportRetries ?? 3)));
+  const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 500));
+  const maxRetryDelayMs = Math.max(50, Number(options.maxRetryDelayMs ?? 8000));
+  const sleep = typeof options.sleepImpl === 'function'
+    ? options.sleepImpl
+    : ms => new Promise(resolve => setTimeout(resolve, ms));
   const limit = options.limit ? Math.max(1, Number(options.limit)) : Infinity;
 
   const corpus = loadCorpus();
@@ -42,51 +139,107 @@ async function distillFromPrompts(options) {
     model: options.model,
     apiKey: options.apiKey,
     allowRemote: Boolean(options.allowRemote),
+    timeoutMs: options.timeoutMs ? Number(options.timeoutMs) : undefined,
     structuredOutputs: options.structuredOutputs ?? true,
     temperature: options.temperature ?? 0.35,
   });
 
   const lines = fs.readFileSync(inputPath, 'utf8').split(/\r?\n/).filter(l => l.trim().length > 0);
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  const sftFd = fs.openSync(outputPath, 'w');
-  const dpoFd = dpoOutputPath ? fs.openSync(dpoOutputPath, 'w') : null;
+  const { fd: sftFd, existingRecords: existingSft } = openJsonlOutput(outputPath, resume);
+  const dpoState = dpoOutputPath ? openJsonlOutput(dpoOutputPath, resume) : null;
+  const dpoFd = dpoState ? dpoState.fd : null;
 
+  const completedKeys = new Set(existingSft.map(outputResumeKey));
+  const completedDpoKeys = new Set((dpoState?.existingRecords || []).map(outputResumeKey));
+
+  let resumed = 0;
   let processed = 0;
   let accepted = 0;
   let rejected = 0;
   let dpoPairsCollected = 0;
+  let transportRetriesUsed = 0;
+  let transportFailures = 0;
 
   try {
     for (const line of lines) {
+      let item;
+      try {
+        item = JSON.parse(line);
+      } catch {
+        if (processed >= limit) break;
+        processed++;
+        rejected++;
+        continue;
+      }
+
+      const itemKey = promptResumeKey(item);
+      if (resume && completedKeys.has(itemKey)) {
+        resumed++;
+        continue;
+      }
+
       if (processed >= limit) break;
       processed++;
-      const item = JSON.parse(line);
+
       const chartSpec = item.metadata?.chartSpec;
       if (!chartSpec?.chart || !chartSpec?.profileId) {
         rejected++;
         continue;
       }
-      core.computeNatal(chartSpec.chart, core.getProfile(chartSpec.profileId));
-      const promptPayload = JSON.parse(item.userPrompt.slice(item.userPrompt.indexOf('{'), item.userPrompt.lastIndexOf('}') + 1));
-      const contextStub = {
-        promptFacts: promptPayload.facts || [],
-        retrievedQuotes: promptPayload.retrievedQuotes || [],
-      };
+
+      let contextStub;
+      try {
+        core.computeNatal(chartSpec.chart, core.getProfile(chartSpec.profileId));
+        const promptPayload = JSON.parse(item.userPrompt.slice(item.userPrompt.indexOf('{'), item.userPrompt.lastIndexOf('}') + 1));
+        contextStub = {
+          promptFacts: promptPayload.facts || [],
+          retrievedQuotes: promptPayload.retrievedQuotes || [],
+        };
+      } catch {
+        rejected++;
+        continue;
+      }
 
       let lastErrors;
       let lastRawOutput;
       let firstInvalidRaw = null;
       let firstInvalidCode = null;
       let finalValidContent = null;
+      let promptAbortedByNetwork = false;
 
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        const gen = await adapter.generate({
-          context: contextStub,
-          systemPrompt: item.systemPrompt,
-          userPrompt: item.userPrompt,
-          retryFeedback: attempt > 0 ? lastErrors : undefined,
-          previousRawOutput: attempt > 0 ? lastRawOutput : undefined,
-        });
+        let gen = null;
+        for (let netAttempt = 0; netAttempt <= transportRetries; netAttempt++) {
+          try {
+            gen = await adapter.generate({
+              context: contextStub,
+              systemPrompt: item.systemPrompt,
+              userPrompt: item.userPrompt,
+              retryFeedback: attempt > 0 ? lastErrors : undefined,
+              previousRawOutput: attempt > 0 ? lastRawOutput : undefined,
+            });
+            break;
+          } catch (netErr) {
+            if (isFatalConfigError(netErr)) {
+              throw netErr;
+            }
+            if (netAttempt < transportRetries) {
+              transportRetriesUsed++;
+              const backoffMs = Math.min(maxRetryDelayMs, retryDelayMs * (2 ** netAttempt));
+              if (backoffMs > 0) {
+                await sleep(backoffMs);
+              }
+              continue;
+            }
+            transportFailures++;
+            promptAbortedByNetwork = true;
+          }
+        }
+
+        if (promptAbortedByNetwork || !gen) {
+          break;
+        }
+
         lastRawOutput = gen.rawOutput;
 
         if (gen.parseError || !gen.response) {
@@ -115,7 +268,7 @@ async function distillFromPrompts(options) {
 
           const formatted = formatAssistantWithCoT(gen.response);
           const candidateRecord = {
-            id: item.id,
+            ...(item.id !== undefined ? { id: item.id } : {}),
             messages: [
               { role: 'system', content: item.systemPrompt },
               { role: 'user', content: item.userPrompt },
@@ -131,6 +284,7 @@ async function distillFromPrompts(options) {
           if (check.valid) {
             finalValidContent = formatted;
             fs.writeSync(sftFd, `${JSON.stringify(candidateRecord)}\n`);
+            completedKeys.add(itemKey);
             accepted++;
             break;
           }
@@ -152,9 +306,9 @@ async function distillFromPrompts(options) {
 
       if (!finalValidContent) {
         rejected++;
-      } else if (dpoFd !== null && firstInvalidRaw) {
+      } else if (dpoFd !== null && firstInvalidRaw && !completedDpoKeys.has(itemKey)) {
         const dpoRecord = {
-          id: item.id,
+          ...(item.id !== undefined ? { id: item.id } : {}),
           prompt: [
             { role: 'system', content: item.systemPrompt },
             { role: 'user', content: item.userPrompt },
@@ -165,6 +319,7 @@ async function distillFromPrompts(options) {
           metadata: { ...item.metadata, labelSource: `teacher-on-policy:${adapter.id}` },
         };
         fs.writeSync(dpoFd, `${JSON.stringify(dpoRecord)}\n`);
+        completedDpoKeys.add(itemKey);
         dpoPairsCollected++;
       }
     }
@@ -177,29 +332,37 @@ async function distillFromPrompts(options) {
 
   return {
     adapter: adapter.id,
+    resumed,
     processed,
     accepted,
     rejected,
     acceptRate: processed ? Number((accepted / processed).toFixed(4)) : 0,
     onPolicyDpoPairs: dpoPairsCollected,
+    transportRetries: transportRetriesUsed,
+    transportFailures,
   };
 }
 
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
   if (!args.input || !args.output || !args.model) {
-    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> --model=<ten-model-teacher> [--dpo-output=<teacher_dpo.jsonl>] [--base-url=...] [--allow-remote=1] [--limit=100]');
+    console.error('Cách dùng: node scripts/distill-teacher.js --input=<distill_prompts_train.jsonl> --output=<teacher_sft.jsonl> --model=<ten-model-teacher> [--resume] [--dpo-output=<teacher_dpo.jsonl>] [--base-url=...] [--allow-remote=1] [--transport-retries=3] [--retry-delay-ms=500] [--timeout-ms=180000] [--limit=100]');
     process.exit(1);
   }
   distillFromPrompts({
     input: args.input,
     output: args.output,
     dpoOutput: args['dpo-output'],
+    resume: args.resume === '1' || args.resume === 'true',
     model: args.model,
     baseUrl: args['base-url'],
     apiKey: args['api-key'],
     allowRemote: args['allow-remote'] === '1' || args['allow-remote'] === 'true',
     structuredOutputs: args.structured !== '0',
+    maxRetries: args['max-retries'] !== undefined ? Number(args['max-retries']) : undefined,
+    transportRetries: args['transport-retries'] !== undefined ? Number(args['transport-retries']) : undefined,
+    retryDelayMs: args['retry-delay-ms'] !== undefined ? Number(args['retry-delay-ms']) : undefined,
+    timeoutMs: args['timeout-ms'] !== undefined ? Number(args['timeout-ms']) : undefined,
     limit: args.limit ? Number(args.limit) : undefined,
   })
     .then(summary => {

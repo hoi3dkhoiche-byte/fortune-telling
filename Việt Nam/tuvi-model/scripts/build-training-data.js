@@ -4,7 +4,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadCorpus } = require('../src/rag');
-const { buildExcludedEvalSet, sampleStratifiedCharts, buildTrainingBundle } = require('../src/training');
+const {
+  computeSexagenaryFingerprint,
+  buildExcludedEvalSet,
+  sampleStratifiedCharts,
+  buildTrainingBundle,
+} = require('../src/training');
 
 function parseArgs(argv) {
   /** @type {Record<string, string>} */
@@ -34,7 +39,7 @@ function main() {
 
   fs.mkdirSync(outDir, { recursive: true });
   const corpus = loadCorpus();
-  const { excludedHashes, excludedStructuralHashes, excludedDates } = buildExcludedEvalSet();
+  const { excludedHashes, excludedStructuralHashes, excludedFingerprints, excludedDates } = buildExcludedEvalSet();
   const { items, coverage } = sampleStratifiedCharts({ count, profileId, valRatio });
 
   const files = {
@@ -71,9 +76,11 @@ function main() {
       const isVal = entry.split === 'val';
       const c = entry.natalResult.normalization.chart;
       const solIso = `${c.year}-${String(c.month).padStart(2, '0')}-${String(c.day).padStart(2, '0')}`;
+      const sexagenaryFp = computeSexagenaryFingerprint(entry.natalResult.natal);
       if (
         excludedHashes.has(entry.natalResult.hash)
         || excludedStructuralHashes.has(entry.natalResult.structuralHash)
+        || excludedFingerprints.has(sexagenaryFp)
         || excludedDates.has(solIso)
       ) {
         evalLeakCount++;
